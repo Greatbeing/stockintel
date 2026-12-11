@@ -96,7 +96,7 @@ def shell(title: str, body: str, snap: dict, active: str = "chart") -> str:
 <body><div class="wrap">
 <nav class="topnav"><a class="home" href="index.html">stockintel · 市场实验室</a>{nav}
 <a class="nav chart on" href="chart.html">K 线</a>
-<a class="nav bench" href="benchmark.html">对标</a></nav>
+</nav>
 {body}
 <footer>
   由 stockintel.market 生成 · 数据日 <b>{esc(snap['trade_date'])}</b> ·

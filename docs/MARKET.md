@@ -23,7 +23,7 @@ python -m market.serve --port 8791
 | `data/market_YYYYMMDD.json` | 唯一事实源，页面全部由它生成 |
 | `data/market_YYYYMMDD.html` | 单页版全景（自包含） |
 | `data/market_YYYYMMDD.md` | Markdown 版，可直接贴进日报 |
-| `data/site/*.html` | 六面板站点：目录 / 6 面板 / 对标 |
+| `data/site/*.html` | 多面板站点：目录 / 面板页 / K 线 |
 | `data/market_history.jsonl` | 每日一行，用于将来算历史分位 |
 
 ## 数据源与口径
@@ -81,11 +81,7 @@ python -m market.serve --port 8791
 - 随机基准：同交易次数的 200 条随机择时序列，给出夏普 p5/中位/p95，判断策略是否只是运气。
 - 参数网格全列：3×3 组参数全部展示，不挑最优参数。
 
-## 与 QT 实验室的对标
-
-见站点内 `benchmark.html`，逐项对比面板结构、数据新鲜度、缺失处理、回测、体积、首屏、可复算性。
-
-## 路线图（按数据可得性排序，不按面板编号）
+## 路线图（按数据可得性排序）
 
 | 优先级 | 面板 | 缺什么 |
 |---|---|---|

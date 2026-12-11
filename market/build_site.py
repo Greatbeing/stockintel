@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""把一份 snapshot 渲染成一个多面板站点(目录页 + 6 个面板 + 对标页)。
+"""把一份 snapshot 渲染成一个多面板站点(目录页 + 面板页)。
 
 与"堆数据"的区别
 - 每个面板都回答三个问题:现在是什么状态、由哪几个因子决定、什么条件下会改变。
-- 每个面板都标注对标的是哪一块研究框架、口径是什么、哪里可能不准。
+- 每个面板都标注研究框架、口径是什么、哪里可能不准。
 - 全部页面零 JS、零外部请求,一份 snapshot 生成全站,任何一个数字都能在 JSON 里找到。
 """
 
@@ -19,60 +19,40 @@ PANELS = [
     {
         "id": "breadth", "no": "01", "title": "市场状态与宽度",
         "sub": "总量 → 结构 → 资金 → 情绪，四层判断今天该进攻还是防守",
-        "qt": "对标 QT「A股市场监控」「国家队入市救场」的宽度与情绪部分",
         "framework": "宽度 × 量能 × 趋势 × 情绪 四因子加权，缺失因子不参与",
     },
     {
         "id": "rotation", "no": "02", "title": "行业轮动",
         "sub": "谁在领涨、资金迁到哪里、轮动是扩散还是收敛",
-        "qt": "对标 QT「A股热点监控」的题材热度与行业轮动",
         "framework": "行业涨跌 × 成分宽度 × 成交额占比 × 领涨股",
     },
     {
         "id": "valuation", "no": "03", "title": "估值与股债性价比",
         "sub": "贵不贵、比债券贵多少、历史上处在什么位置",
-        "qt": "对标 QT「中美宏观」的估值分位与「A股市场监控」的 ERP",
         "framework": "PE/PB 中位 × 破净率 × ERP × 历史分位（样本不足就不给）",
     },
     {
         "id": "rates", "no": "04", "title": "利率与流动性",
         "sub": "中债曲线、中美利差、两融杠杆、北向（已停止披露）",
-        "qt": "对标 QT「国内债券市场」「美日债券市场」",
         "framework": "曲线水平 × 期限结构 × 中美利差 × 杠杆资金",
     },
     {
         "id": "cross", "no": "05", "title": "跨资产与商品",
         "sub": "股、债、商品、黄金、美元、汇率是不是在讲同一个故事",
-        "qt": "对标 QT「期货市场」「贵金属市场」「中美宏观」的跨资产部分",
         "framework": "风险资产 × 避险资产 × 美元流动性 × 商品通胀",
     },
     {
         "id": "backtest", "no": "06", "title": "策略验证",
         "sub": "这条规则扣完成本、出了样本还成不成立",
-        "qt": "对标 QT「在研量化策略簇」——他们只展示跑赢的曲线，这里只回答值不值得信",
         "framework": "成本内建 × 样本内外分段 × 参数网格 × 随机基准",
     },
     {
         "id": "etf", "no": "07", "title": "宽基 ETF 资金流",
         "sub": "配置盘的钱是从 ETF 申赎进的，不是从二级市场成交额看出来的",
-        "qt": "对标 QT「国家队入市救场」的宽基 ETF 申赎净流入",
         "framework": "份额(f84) × 价格 = 规模；净流入 = Δ份额 × 收盘价",
     },
 ]
 
-BENCH = {
-    "title": "对标：这个站 vs QT 实验室",
-    "rows": [
-        ("面板数量", "16 个，彼此独立", "6 个，共享同一套数据与评分引擎"),
-        ("数据日期", "5 个面板落后 2–6 个交易日且不提示", "全站同一数据日，滞后按交易日计算并在页头亮灯"),
-        ("缺失处理", "业绩预警维度权重 10% 却恒为 0；解禁榜空着", "缺失因子直接退出打分并显示原因，权重自动归一化"),
-        ("回测", "30 个策略年化全为正，无成本/样本外/基准", "成本+滑点内建，样本内外分段，随机基准，参数网格全列"),
-        ("页面体积", "单页 1.15–1.48 MB，无 gzip", "单页约 40 KB，gzip 后约 10 KB，零 JS 依赖"),
-        ("首屏", "JS 拉 1.65 MB JSON，实测 p50 7.25 s", "静态 HTML，本地 TTFB < 10 ms"),
-        ("遮挡", "打赏浮层压住 KPI 卡片", "无浮层、无弹窗、无联系方式"),
-        ("可复算", "数字无来源记录", "69 次请求逐条留痕，可下载 snapshot.json 复算"),
-    ],
-}
 
 
 # ------------------------------------------------------------------ 公共块
@@ -89,7 +69,7 @@ def page(title: str, body: str, active: str = "") -> str:
 <body><div class="wrap">
 <nav class="topnav"><a class="home" href="index.html">stockintel · 市场实验室</a>{nav}
 <a class="nav chart" href="chart.html">K 线</a>
-<a class="nav bench" href="benchmark.html">对标</a></nav>
+</nav>
 {body}
 <footer>
   由 stockintel.market 生成 · 数据日 <b>{esc(CURRENT.get('trade_date') or '—')}</b> ·
@@ -106,7 +86,6 @@ EXTRA_CSS = """
 .topnav a.nav b{font-size:11px;opacity:.6;font-weight:600}
 .topnav a.nav:hover{background:rgba(127,127,127,.08)}
 .topnav a.nav.on{background:var(--card);border-color:var(--line);color:var(--ink);font-weight:600}
-.topnav a.bench{margin-left:auto;color:var(--accent)}
 .panel-head{padding:22px 0 6px}
 .panel-head .no{color:var(--accent);font-size:13px;letter-spacing:3px;font-weight:600}
 .panel-head h1{font-size:30px;margin:6px 0 4px}
@@ -138,8 +117,6 @@ EXTRA_CSS = """
 .kv .item .k{font-size:12px;color:var(--sub)}
 .kv .item .v{font-size:22px;font-weight:700;margin-top:2px}
 .kv .item .s{font-size:12px;color:var(--sub);margin-top:2px}
-.bench-table td,.bench-table th{white-space:normal;text-align:left}
-.bench-table td:nth-child(2){color:var(--sub)}
 """
 
 CURRENT: dict = {}
@@ -157,7 +134,7 @@ def head(panel: dict) -> str:
   <div class="no">PANEL {panel['no']}</div>
   <h1>{esc(panel['title'])}</h1>
   <div class="sub">{esc(panel['sub'])}</div>
-  <div class="qt">框架：{esc(panel['framework'])}<br>{esc(panel['qt'])}</div>
+  <div class="qt">框架：{esc(panel['framework'])}</div>
 </div>"""
 
 
@@ -632,7 +609,7 @@ def panel_etf(snap: dict) -> str:
 ])}"""
 
 
-# ------------------------------------------------------------------ 目录 / 对标
+# ------------------------------------------------------------------ 目录
 def render_index(snap: dict) -> str:
     cards = []
     for p in PANELS:
@@ -656,42 +633,17 @@ def render_index(snap: dict) -> str:
 ])}
 <h2><em>面板</em>按研究框架组织</h2>
 <div class="cards-index">{''.join(cards)}</div>
-<h2><em>为什么不是又一个行情站</em></h2>
+<h2><em>怎么读</em>每一页的组织方式</h2>
 <div class="trigger"><ol>
-<li><b>每个结论都带触发条件</b>：不是告诉你"现在中性"，而是告诉你"跌到哪一步会变成防守"。</li>
-<li><b>缺失就是缺失</b>：没有历史样本就不给分位，北向停止披露就不画那条线，绝不拿 0 或旧值顶替。</li>
-<li><b>回测不给面子</b>：成本内建、样本内外分段、随机基准、参数全列——只回答"值不值得信"。</li>
-<li><b>每个数字可复算</b>：全站由一份 snapshot.json 生成，69 次请求逐条留痕。</li>
-<li><b>页面本身不抢戏</b>：无弹窗、无浮层、无打赏，40 KB 打开即读。</li>
+<li><b>先看结论</b>：每页顶部是状态判断，一句话说明现在处在什么位置。</li>
+<li><b>再看因子</b>：结论由哪几个因子加权得出、权重多少、哪个因子这次没参与。</li>
+<li><b>然后看触发条件</b>：什么数字变化会让判断改变，给出具体阈值而不是模糊的"关注"。</li>
+<li><b>最后看口径与局限</b>：每个面板都列出这些数字哪里可能不准，不把不确定性藏起来。</li>
+<li><b>需要原始数据</b>：全站由一份 <code>data/market_*.json</code> 生成，可下载后自行复算。</li>
 </ol></div>
-<div class="note"><a href="benchmark.html">查看与 QT 实验室的逐项对标 →</a></div>"""
+"""
     return page("市场实验室 · stockintel", body, active="")
 
-
-def render_benchmark(snap: dict) -> str:
-    rows = "".join(
-        f"<tr><td>{esc(a)}</td><td>{esc(b)}</td><td>{esc(c)}</td></tr>"
-        for a, b, c in BENCH["rows"])
-    body = f"""
-<div class="panel-head">
-  <div class="no">BENCHMARK</div>
-  <h1>对标：这个站 vs QT 实验室</h1>
-  <div class="sub">不是比谁面板多，是比同一件事谁做得更可信。</div>
-</div>
-{data_health(snap)}
-<div class="scroll"><table class="bench-table">
-<thead><tr><th>维度</th><th>QT 实验室（实测）</th><th>本版</th></tr></thead>
-<tbody>{rows}</tbody></table></div>
-<h2><em>没做的部分</em>也不假装做了</h2>
-<div class="trigger"><ol>
-<li>QT 有 16 个面板，本版只做了 6 个：房地产、可转债、期权、机构持仓、港股、美股、国家队持仓等尚未接入，
-原因是这些要么需要付费数据源，要么需要长期历史积累，硬做只会变成"有页面没数据"。</li>
-<li>本版没有个股级风险评分：需要财务、质押、公告全量数据，公开接口拿不全，硬做就是 QT 那个
-"业绩预警维度权重 10% 却恒为 0"的翻版。</li>
-<li>本版没有实时盘中推送：所有面板按收盘后快照生成，盘中数据只做展示不参与打分。</li>
-</ol></div>
-<div class="note">补齐这 10 个面板的路线写在 docs/MARKET.md 里，按数据可得性排序，不按面板编号排。</div>"""
-    return page("对标 · 市场实验室", body, active="benchmark")
 
 
 # ------------------------------------------------------------------ 构建
@@ -716,9 +668,6 @@ def build(snapshot_path: str | Path, out_dir: str | Path | None = None) -> list[
     index_path = out / "index.html"
     index_path.write_text(render_index(snap), encoding="utf-8")
     written.append(index_path)
-    bench_path = out / "benchmark.html"
-    bench_path.write_text(render_benchmark(snap), encoding="utf-8")
-    written.append(bench_path)
     # 交互式 K 线页(依赖 market/web 下安装的 Vela;缺失时只跳过图表库文件)
     from . import chart_page
     written.extend(chart_page.build(snapshot_path, out))
