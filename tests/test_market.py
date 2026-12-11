@@ -268,6 +268,8 @@ class TestRender(unittest.TestCase):
         self.assertIn("vela.global.min.js", html)
         self.assertIn("Vela", html)                 # 归属声明必须在页面上
         self.assertIn("1796918400000", html)        # 数据内联,不依赖接口
+        self.assertIn("/api/bars", html)            # 联网入口
+        self.assertIn("实时：关", html)              # 默认离线,显式开启
 
     def test_etf_panel_first_day_is_honest(self):
         from market import build_site

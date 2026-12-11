@@ -151,22 +151,35 @@ def fetch_indices_sina(codes: dict[str, str]) -> tuple[dict[str, dict], SourceRe
 
 
 # ------------------------------------------------------------------ 指数日线
-def fetch_kline_sina(symbol: str, length: int = 1023) -> tuple[list[dict], SourceRecord]:
-    qs = urllib.parse.urlencode({"symbol": symbol, "scale": 240, "ma": "no", "datalen": length})
-    text, rec = _get_text(f"{SINA_KLINE}?{qs}", f"日线·新浪 {symbol}", encoding="utf-8")
+def _to_epoch_ms(text: str) -> int:
+    """新浪时间字段 -> epoch 毫秒。日线是 'YYYY-MM-DD',分钟线是 'YYYY-MM-DD HH:MM:SS'。"""
+    from datetime import datetime as _dt
+    text = (text or "").strip()
+    if len(text) >= 19:
+        moment = _dt.strptime(text[:19], "%Y-%m-%d %H:%M:%S")
+    else:
+        moment = _dt.strptime(text[:10], "%Y-%m-%d")
+    return int(moment.timestamp() * 1000)
+
+
+def fetch_kline_sina(symbol: str, length: int = 1023,
+                     scale: int = 240) -> tuple[list[dict], SourceRecord]:
+    """scale: 240=日线, 60/30/15/5=分钟线。返回 time 为 epoch 毫秒的 OHLCV。"""
+    qs = urllib.parse.urlencode({"symbol": symbol, "scale": scale, "ma": "no", "datalen": length})
+    text, rec = _get_text(f"{SINA_KLINE}?{qs}", f"K线·新浪 {symbol}/{scale}", encoding="utf-8")
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise SourceError("新浪日线解析失败: %s" % exc)
+        raise SourceError("新浪 K 线解析失败: %s" % exc)
     bars = []
     for item in data or []:
         try:
             bars.append({
-                "date": item["day"][:10],
+                "date": (item["day"] or "")[:10],
+                "time": _to_epoch_ms(item["day"]),
                 "open": float(item["open"]), "close": float(item["close"]),
                 "high": float(item["high"]), "low": float(item["low"]),
                 "volume": float(item.get("volume") or 0),
-                "amount": float(item.get("amount") or 0),
             })
         except (KeyError, TypeError, ValueError):
             continue

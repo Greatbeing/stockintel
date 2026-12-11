@@ -19,11 +19,17 @@ import hashlib
 import json
 import mimetypes
 import sys
+import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import config
+from . import config, sina
+
+# 只允许看板里出现的标的与周期,避免把本地服务变成任意 URL 代理
+ALLOWED_SYMBOLS = {"sh000300", "sh000001", "sz399001", "sz399006",
+                   "sh000905", "sh000852"}
+ALLOWED_SCALES = {240, 60, 30, 15, 5}
 
 
 def latest_html(root: Path) -> Path | None:
@@ -57,7 +63,51 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return candidate if candidate.is_file() else None
 
+    def _send_json(self, payload: dict, status: int = 200) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _api_bars(self) -> None:
+        """实时 K 线:浏览器只打本机接口,由 Python 侧去取新浪,避免 CORS 与多源口径漂移。"""
+        raw = self.path.split("?", 1)[1] if "?" in self.path else ""
+        qs = urllib.parse.parse_qs(raw)
+        symbol = (qs.get("symbol") or ["sh000300"])[0]
+        try:
+            scale = int((qs.get("scale") or ["240"])[0])
+            limit = min(int((qs.get("limit") or ["300"])[0]), 1000)
+        except ValueError:
+            self._send_json({"error": "scale/limit 必须是数字"}, 400)
+            return
+        if symbol not in ALLOWED_SYMBOLS:
+            self._send_json({"error": "不支持的标的: %s" % symbol}, 400)
+            return
+        if scale not in ALLOWED_SCALES:
+            self._send_json({"error": "不支持的周期: %s" % scale}, 400)
+            return
+        try:
+            bars, rec = sina.fetch_kline_sina(symbol, length=limit, scale=scale)
+        except Exception as exc:                            # noqa: BLE001
+            self._send_json({"error": "上游取数失败: %s" % str(exc)[:160]}, 502)
+            return
+        if not bars:
+            self._send_json({"error": "上游返回空数据"}, 502)
+            return
+        self._send_json({
+            "symbol": symbol, "scale": scale, "bars": bars,
+            "source": "新浪 K 线", "fetched_at": rec.fetched_at, "upstream_ms": rec.ms,
+            "as_of": bars[-1]["date"], "count": len(bars),
+        })
+
     def do_GET(self):                                        # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if path == "/api/bars":
+            self._api_bars()
+            return
         target = self._resolve()
         if target is None:
             body = b"not found"
