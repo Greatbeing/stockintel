@@ -170,6 +170,15 @@ class TestChartAndApi(unittest.TestCase):
         self.assertLess(serve.bars_ttl(240, open_), serve.bars_ttl(240, closed))
         self.assertLessEqual(serve.bars_ttl(5, open_), 15)
 
+    def test_cache_with_failed_pages_is_not_reused(self):
+        good = {"rows": [{}], "sources": [{"name": "全A·东财第1页", "ok": True}]}
+        bad = {"rows": [{}] * 5635,
+               "sources": [{"name": "全A·东财第33页", "ok": False}]}
+        self.assertTrue(collect._cache_usable(good))
+        self.assertFalse(collect._cache_usable(bad))
+        self.assertFalse(collect._cache_usable({"rows": [], "sources": []}))
+        self.assertFalse(collect._cache_usable({"rows": [{}], "sources": []}))
+
 
 if __name__ == "__main__":
     unittest.main()

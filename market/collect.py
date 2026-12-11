@@ -63,6 +63,19 @@ def _record_failure(sources: list, warnings: list, exc: Exception, message: str)
     warnings.append("%s: %s" % (message, exc))
 
 
+def _cache_usable(cached: dict) -> bool:
+    """当日缓存只在来源记录全部成功时复用。
+
+    含失败页的缓存(缺页约300只)若被反复复用,残缺样本会被当成完整数据;
+    改为不复用并重新抓取,抓不到时由新浪兜底,仍失败才用残缺数据并告警。
+    """
+    records = cached.get("sources") or []
+    rows = cached.get("rows") or []
+    if not rows or not records:
+        return False
+    return all(rec.get("ok") for rec in records)
+
+
 def fetch_etfs(etfs, fetch_one, breaker: int):
     """逐只取 ETF 份额;连续 breaker 只失败即熔断,其余记为失败跳过,不再逐只空等重试。
 
@@ -205,10 +218,13 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
     if cache.is_file() and not refresh:
         try:
             cached = json.loads(cache.read_text(encoding="utf-8"))
-            stocks = cached.get("rows") or []
-            all_a_source = cached.get("source")
-            sources.extend(cached.get("sources") or [])
-            _log(log, "[cache] 全A快照 %d 只(缓存, 源=%s)" % (len(stocks), all_a_source))
+            if _cache_usable(cached):
+                stocks = cached.get("rows") or []
+                all_a_source = cached.get("source")
+                sources.extend(cached.get("sources") or [])
+                _log(log, "[cache] 全A快照 %d 只(缓存, 源=%s)" % (len(stocks), all_a_source))
+            else:
+                _log(log, "[cache-invalid] 当日缓存含失败记录或不完整,重新抓取")
         except (json.JSONDecodeError, OSError):
             stocks = []
     if not stocks:
