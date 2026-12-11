@@ -440,7 +440,7 @@ def render_backtest(snap: dict) -> str:
 {row('买入持有', hold)}
 </tbody></table></div>
 <div class="note">区间 {esc(bt['range'][0])} → {esc(bt['range'][1])}；单边手续费 {bt['cost_bps']}bp +
-滑点 {bt['slip_bps']}bp，信号次日生效；样本内截止 {esc(bt['is_end'])}。</div>
+滑点 {bt['slip_bps']}bp，T 日收盘出信号、T+1 日收盘成交，入场离场各扣一次；样本内截止 {esc(bt['is_end'])}。</div>
 {seg_rows}
 <div class="note">{rnd_text}</div>
 {grid_rows}
@@ -483,7 +483,7 @@ def render_method(snap: dict) -> str:
       <li>涨跌停：优先用交易所口径的涨跌停池；接口不可用时按板块价格笼子近似（主板 ±10%、双创 ±20%、北交所 ±30%、ST ±5%）。</li>
       <li>股债性价比 ERP = 100 / 全A中位PE − 10Y 国债收益率。</li>
       <li>市场状态分：5 因子加权，<b>只对可用因子归一化</b>，缺失因子不按 0 分计入。</li>
-      <li>回测：双均线信号次日生效，单边成本 {config.BACKTEST['cost_bps']}bp + 滑点 {config.BACKTEST['slip_bps']}bp。</li>
+      <li>回测：双均线 T 日信号、T+1 日收盘成交，单边成本 {config.BACKTEST['cost_bps']}bp + 滑点 {config.BACKTEST['slip_bps']}bp。</li>
     </ul>
   </div>
   <div class="card">

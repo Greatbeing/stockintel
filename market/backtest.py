@@ -2,7 +2,9 @@
 """回测层:把"只展示跑赢的那条曲线"变成可审计的证据。
 
 与常见做法不同的三点
-1. 成本内建:每次换仓都扣手续费 + 滑点,信号次日开盘执行,不用当日收盘价作弊。
+1. 成本内建:每次换仓都扣手续费 + 滑点,入场与离场各扣一次(首笔入场同样扣)。
+   成交时点:信号以 T 日收盘确认,T+1 日收盘成交(lag=1),收益从 T+1 收盘起算。
+   数据只有收盘价,因此不模拟开盘成交;lag=0 等价于"信号日收盘即成交",仅用于对照。
 2. 样本外单列:样本内/样本外分段报告,并给出两段差异。
 3. 随机基准:同换手率的随机择时跑 N 条,报告策略夏普在随机分布中的分位,
    用来回答"这条曲线是不是运气"。
@@ -68,39 +70,57 @@ def _stats(equity: Sequence[float], periods_per_year: int = 252) -> dict[str, An
     }
 
 
-def run_ma_strategy(closes: Sequence[float], fast: int, slow: int,
-                    cost_bps: float, slip_bps: float,
-                    start_index: int | None = None) -> dict[str, Any]:
-    """双均线择时:fast 上穿 slow 满仓,下穿空仓;信号次日生效,换仓按成本扣减。"""
-    if len(closes) < slow + 5:
-        return {"ok": False, "reason": "样本不足"}
+def equity_from_positions(closes: Sequence[float], positions: Sequence[int],
+                          cost_rate: float, start: int) -> tuple[list[float], int]:
+    """按仓位序列计算净值,是成本扣除的唯一实现。
+
+    positions[k] 是 bar i = start + k 的持仓,持有 closes[i-1] -> closes[i] 这段收益;
+    仓位在 closes[i-1] 收盘时变化,成本记在 bar i:net = p_i * r_i - cost_rate * |p_i - p_(i-1)|。
+    start 之前视为空仓,所以首笔入场也扣费;仓位不变的 bar 不扣费。
+    """
+    equity = [1.0]
+    prev = 0
+    trades = 0
+    for k, p in enumerate(positions):
+        i = start + k
+        r = closes[i] / closes[i - 1] - 1 if closes[i - 1] else 0.0
+        turnover = abs(p - prev)
+        if turnover:
+            trades += 1
+        equity.append(equity[-1] * (1 + p * r - cost_rate * turnover))
+        prev = p
+    return equity, trades
+
+
+def ma_positions(closes: Sequence[float], fast: int, slow: int, start: int,
+                 lag: int = 1) -> list[int]:
+    """bar i 的仓位由 i-1-lag 收盘时的均线关系决定(lag=1:T 日信号,T+1 日收盘成交)。"""
     f = _sma(closes, fast)
     s = _sma(closes, slow)
-    start = start_index or slow + 1
-    equity = [1.0]
-    position = 0            # 0/1
-    trades = 0
-    cost_rate = (cost_bps + slip_bps) / 10000.0
-    position_series = []
+    out: list[int] = []
+    pos = 0
     for i in range(start, len(closes)):
-        prev_f, prev_s = f[i - 1], s[i - 1]
-        if prev_f is None or prev_s is None:
-            position_series.append(position)
-            equity.append(equity[-1])
-            continue
-        target = 1 if prev_f > prev_s else 0
-        if target != position:
-            trades += 1
-            position = target
-        ret = closes[i] / closes[i - 1] - 1
-        gross = position * ret
-        net = gross - (cost_rate if position_series and target != (position_series[-1] if position_series else position) else 0)
-        equity.append(equity[-1] * (1 + net))
-        position_series.append(position)
+        j = i - 1 - lag
+        if j >= 0 and f[j] is not None and s[j] is not None:
+            pos = 1 if f[j] > s[j] else 0
+        out.append(pos)
+    return out
+
+
+def run_ma_strategy(closes: Sequence[float], fast: int, slow: int,
+                    cost_bps: float, slip_bps: float,
+                    start_index: int | None = None, lag: int = 1) -> dict[str, Any]:
+    """双均线择时:fast 在 slow 上方满仓,否则空仓;T 日信号 T+1 日收盘成交,换仓按成本扣减。"""
+    if len(closes) < slow + 5 + lag:
+        return {"ok": False, "reason": "样本不足"}
+    start = start_index or slow + 1 + lag
+    cost_rate = (cost_bps + slip_bps) / 10000.0
+    positions = ma_positions(closes, fast, slow, start, lag)
+    equity, trades = equity_from_positions(closes, positions, cost_rate, start)
     stats = _stats(equity)
-    stats.update({"trades": trades, "exposure": round(sum(position_series) / len(position_series) * 100, 1)
-                  if position_series else None})
-    return {"ok": True, "equity": equity, "stats": stats}
+    stats.update({"trades": trades, "exposure": round(sum(positions) / len(positions) * 100, 1)
+                  if positions else None})
+    return {"ok": True, "equity": equity, "stats": stats, "lag": lag}
 
 
 def buy_and_hold(closes: Sequence[float], cost_bps: float = 0.0) -> dict[str, Any]:

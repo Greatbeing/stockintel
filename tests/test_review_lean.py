@@ -6,6 +6,7 @@
   python -m unittest discover -s tests -v
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,8 @@ sys.path.insert(0, str(REPO_ROOT / "llm"))
 import review_lean  # noqa: E402
 
 EXAMPLES = REPO_ROOT / "examples"
+# Windows 默认 cp936:子进程按 UTF-8 输出、父进程按 UTF-8 解码,否则 stdout 解码失败为 None
+SUBPROC = {"encoding": "utf-8", "env": {**os.environ, "PYTHONIOENCODING": "utf-8"}}
 
 
 def stock(**over):
@@ -92,7 +95,7 @@ class DryRunIntegrationTest(unittest.TestCase):
             [sys.executable, str(REPO_ROOT / "llm" / "review_lean.py"),
              "--verify", str(EXAMPLES / "verify_example.json"),
              "--date", "20261106", "--stocks", "600001,600002", "--dry-run"],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=60, **SUBPROC,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("batch 1 prompt", r.stdout)
@@ -104,7 +107,7 @@ class DryRunIntegrationTest(unittest.TestCase):
             [sys.executable, str(REPO_ROOT / "llm" / "review_lean.py"),
              "--verify", str(EXAMPLES / "verify_example.json"),
              "--date", "20261106", "--stocks", "999999", "--dry-run"],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=60, **SUBPROC,
         )
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("999999", r.stderr)

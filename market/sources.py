@@ -29,6 +29,8 @@ MIN_INTERVAL = 0.12          # 秒
 class SourceError(RuntimeError):
     """抓取失败。上层必须显式处理,不得静默替换为默认值。"""
 
+    record = None                                     # 失败时附带 SourceRecord,供计数与血缘
+
 
 @dataclass
 class SourceRecord:
@@ -80,9 +82,12 @@ def fetch_json(url: str, name: str, timeout: int = 20, retries: int = 3,
             rec.fetched_at = _now()
             rec.error = f"{type(exc).__name__}: {exc}"
             last = exc
-            time.sleep(min(5.0, 0.8 * (2 ** (attempt - 1))))
+            if attempt < retries:                     # 最后一次失败后不再空等
+                time.sleep(min(5.0, 0.8 * (2 ** (attempt - 1))))
     rec.ok = False
-    raise SourceError(f"{name} 抓取失败: {last}")
+    err = SourceError(f"{name} 抓取失败: {last}")
+    err.record = rec
+    raise err
 
 
 # ------------------------------------------------------------------ 行情快照
@@ -183,11 +188,22 @@ def fetch_all_a_em(workers: int = 4) -> tuple[list[dict], list[SourceRecord]]:
                                             error=str(exc), fetched_at=_now())
 
         got: dict[int, list[dict]] = {}
+        slot: dict[int, int] = {}                     # 页码 -> recs 下标
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for pn, chunk, rec in pool.map(grab, range(2, pages + 1)):
+                slot[pn] = len(recs)
                 recs.append(rec)
                 if chunk:
                     got[pn] = chunk
+        # 串行补抓失败页;成功则原地替换失败记录,每页只留一条记录,成功率不被重复计数
+        for pn in [p for p in range(2, pages + 1) if p not in got]:
+            time.sleep(0.3)
+            _, chunk, rec = grab(pn)
+            if chunk:
+                rec.name += "(补抓)"
+                rec.attempts += recs[slot[pn]].attempts
+                recs[slot[pn]] = rec
+                got[pn] = chunk
         for pn in sorted(got):
             rows.extend(got[pn])
         rec0.rows = len(rows)

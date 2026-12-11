@@ -168,9 +168,36 @@ def data_health(snap: dict) -> str:
     text = (f"数据日 <b>{esc(snap['trade_date'])}</b> · 生成 {esc(snap['generated_at'])} · "
             f"{esc(snap['session'])} · 采集 {snap['elapsed_s']}s · "
             f"数据源 {cov['sources_ok']}/{cov['sources_total']} · 逐票 {cov['all_a_rows']:,} 只")
+    failed = cov.get("sources_failed", cov["sources_total"] - cov["sources_ok"])
+    warns = snap.get("warnings") or []
+    if (failed or warns) and level == "ok":
+        level = "warn"
+    text += f" · 失败 {failed} · 告警 {len(warns)}"
     if labels:
         text += " · " + "；".join(esc(x) for x in labels)
     return f'<div class="banner {level}">{text}</div>'
+
+
+def regime_validation(regime: dict) -> str:
+    """状态分离线检验结果。无区分度就写无区分度,不美化。"""
+    v = (regime or {}).get("validation") or {}
+    title = '<h2><em>检验</em>状态分有没有预测力</h2>'
+    if not v.get("available"):
+        return (title + '<div class="banner warn">未经验证：'
+                + esc(v.get("reason", "本次快照未做离线检验")) + '</div>')
+    rows = "".join(f"<tr><td>{esc(b['label'])}</td><td>{b['n']}</td><td>{pct(b['mean'])}</td></tr>"
+                   for b in v.get("buckets", []))
+    cls = "ok" if abs(v.get("t_stat") or 0) >= 2 else "warn"
+    items = kv([
+        ("Spearman IC（全部）", num(v["ic"], 3), "%d 个交易日，窗口重叠" % v["n"]),
+        ("IC（非重叠）", num(v["ic_nonoverlap"], 3), "每 %d 日取一次，%d 个样本" % (v["step"], v["n_nonoverlap"])),
+        ("t 值", num(v["t_stat"]), "|t| ≥ 2 才算有区分度"),
+        ("检验区间", esc(v["range"][0]) + " → " + esc(v["range"][1]), "未来 %d 日沪深300收益" % v["horizon"]),
+    ])
+    return (title + f'<div class="banner {cls}">{esc(v["verdict"])}</div>' + items
+            + '<div class="scroll"><table><thead><tr><th>分档（三分位）</th><th>样本</th>'
+            + f'<th>未来 {v["horizon"]} 日平均收益</th></tr></thead><tbody>{rows}</tbody></table></div>'
+            + f'<div class="note">{esc(v["scope"])}。无区分度就写无区分度，不为好看调参数。</div>')
 
 
 # ------------------------------------------------------------------ 面板 01
@@ -211,6 +238,7 @@ def panel_breadth(snap: dict) -> str:
 <tbody>{''.join(factors)}</tbody></table></div>
 <div class="note">覆盖率 {regime['coverage']:.0%}：缺失因子不参与加权，也不按 0 分计入——
 所以这里的分数是"已知信息的加权平均"，不是"全部信息都在"。</div>
+{regime_validation(regime)}
 <h2><em>宽度</em>结构比指数更重要</h2>
 {kv([
     ("上涨 / 下跌 / 平盘", f"{b['adv']:,} / {b['dec']:,} / {b['flat']:,}", f"样本 {b['total']:,} 只"),
@@ -520,7 +548,7 @@ def panel_backtest(snap: dict) -> str:
 <thead><tr><th>策略</th><th>累计收益</th><th>年化</th><th>年化波动</th><th>夏普</th><th>最大回撤</th><th>交易次数</th></tr></thead>
 <tbody>{row('双均线 20/60', ma)}{row('买入持有', hold, trades=False)}</tbody></table></div>
 <div class="note">区间 {esc(bt['range'][0])} → {esc(bt['range'][1])}；单边手续费 {bt['cost_bps']}bp +
-滑点 {bt['slip_bps']}bp，信号次日生效。成本不是装饰：交易次数越多，扣得越狠。</div>
+滑点 {bt['slip_bps']}bp；T 日收盘出信号、T+1 日收盘成交，入场与离场各扣一次（首笔入场同样扣）。成本不是装饰：交易次数越多，扣得越狠。</div>
 <h2><em>分段</em>样本内 vs 样本外</h2>
 <div class="scroll"><table>
 <thead><tr><th>分段</th><th>区间</th><th>策略年化</th><th>持有年化</th><th>策略夏普</th><th>持有夏普</th></tr></thead>
@@ -545,7 +573,7 @@ def panel_backtest(snap: dict) -> str:
 {limits([
     "回测只覆盖一个指数（沪深300）与一条规则（双均线），不代表其他标的与其他规则。",
     "成本假设为单边 5bp 手续费 + 2bp 滑点，未含冲击成本与容量约束。",
-    "信号次日生效、满仓/空仓二选一，没有仓位管理与组合分散。",
+    "T+1 日收盘成交（数据只有收盘价，未模拟开盘成交）、满仓/空仓二选一，没有仓位管理与组合分散。",
     "历史数据来自新浪日线（约 1,000 个交易日），样本外区间只有一年多。",
 ])}"""
 

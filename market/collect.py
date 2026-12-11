@@ -27,6 +27,7 @@ from . import backtest as bt
 from . import config, metrics
 from . import sina
 from . import sources as src
+from . import validate
 
 
 def _log(lines: list[str], text: str) -> None:
@@ -52,6 +53,47 @@ def _session_now(now: datetime | None = None) -> str:
 
 def _clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
     return max(low, min(high, value))
+
+
+def _record_failure(sources: list, warnings: list, exc: Exception, message: str) -> None:
+    """失败必须同时进入 sources(计数/血缘)与 warnings(页面告警),两者才自洽。"""
+    rec = getattr(exc, "record", None)
+    if rec is not None:
+        sources.append(rec.as_dict() if hasattr(rec, "as_dict") else dict(rec))
+    warnings.append("%s: %s" % (message, exc))
+
+
+def fetch_etfs(etfs, fetch_one, breaker: int):
+    """逐只取 ETF 份额;连续 breaker 只失败即熔断,其余记为失败跳过,不再逐只空等重试。
+
+    返回 (成功行, 来源记录, 告警),每只 ETF 恰好一条来源记录。
+    """
+    rows: list[tuple[str, str, dict]] = []
+    records: list[dict] = []
+    warns: list[str] = []
+    skipped: list[str] = []
+    streak = 0
+    for secid, name in etfs:
+        if breaker and streak >= breaker:
+            skipped.append(name)
+            records.append({"name": "ETF·%s" % secid, "url": "", "ok": False, "http": None,
+                            "bytes": 0, "ms": 0, "rows": 0, "error": "熔断跳过",
+                            "fetched_at": "", "attempts": 0})
+            continue
+        try:
+            data, rec = fetch_one(secid)
+        except src.SourceError as exc:
+            streak += 1
+            _record_failure(records, warns, exc, "ETF %s 失败" % name)
+            continue
+        streak = 0
+        records.append(rec.as_dict())
+        if data:
+            rows.append((secid, name, data))
+    if skipped:
+        warns.append("ETF 熔断: 连续 %d 只失败, 跳过其余 %d 只(%s)" % (
+            breaker, len(skipped), "、".join(skipped)))
+    return rows, records, warns
 
 
 def _history_path(out_dir: Path) -> Path:
@@ -180,7 +222,7 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
             else:
                 stocks = []
         except src.SourceError as exc:
-            warnings.append("东财全A失败,回退新浪: %s" % exc)
+            _record_failure(sources, warnings, exc, "东财全A失败,回退新浪")
             _log(log, "[retry] 东财全A失败,回退新浪")
     if not stocks:
         try:
@@ -190,12 +232,20 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
             sources.extend(r.as_dict() for r in recs)
             _log(log, "[ok] 全A快照 %d 只(新浪 %d 页)" % (len(stocks), len(recs)))
         except src.SourceError as exc:
-            warnings.append("全A快照失败: %s" % exc)
+            _record_failure(sources, warnings, exc, "全A快照失败")
             _log(log, "[fail] 全A快照")
     if stocks:
         cache.write_text(json.dumps({"rows": stocks, "source": all_a_source,
                                      "sources": [s for s in sources if s.get("name", "").startswith("全A")]},
                                     ensure_ascii=False), encoding="utf-8")
+
+    missing_pages = [s for s in sources
+                     if str(s.get("name", "")).startswith("全A") and "第" in str(s.get("name", ""))
+                     and not s.get("ok")]
+    if missing_pages:
+        warnings.append("全A 缺页 %d 页(约 %d 只未纳入宽度/估值统计): %s" % (
+            len(missing_pages), len(missing_pages) * 100,
+            "、".join(str(s.get("name")) for s in missing_pages[:6])))
 
     # 2) 指数实时 -------------------------------------------------------
     hq_payload: dict[str, str] = {}
@@ -205,7 +255,7 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
         sources.append(rec.as_dict())
         _log(log, "[ok] 新浪实时报价 %d/%d 个标的" % (len(hq_payload), len(codes)))
     except src.SourceError as exc:
-        warnings.append("实时报价失败: %s" % exc)
+        _record_failure(sources, warnings, exc, "实时报价失败")
 
     # 3) 指数日线 -------------------------------------------------------
     klines: dict[str, list[dict]] = {}
@@ -214,7 +264,11 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
     def grab(code: str) -> tuple[str, list[dict], dict]:
         try:
             bars, rec = sina.fetch_kline_sina(code, 1023)
-            return code, bars, rec.as_dict()
+            out = rec.as_dict()
+            if not bars:                                # HTTP 200 但 0 根:不算成功
+                out.update({"ok": False, "error": "返回 0 根 K 线"})
+                warnings.append("日线 %s 返回 0 根" % code)
+            return code, bars, out
         except src.SourceError as exc:
             warnings.append("日线 %s 失败: %s" % (code, exc))
             return code, [], {"name": "日线·%s" % code, "ok": False, "error": str(exc), "rows": 0}
@@ -241,7 +295,7 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
             industries = metrics.parse_sina_industry(text)
             _log(log, "[ok] 行业板块(新浪) %d 个" % len(industries))
         except src.SourceError as exc:
-            warnings.append("行业板块失败: %s" % exc)
+            _record_failure(sources, warnings, exc, "行业板块失败")
 
     # 5) 涨跌停池(东财,可失败) + 近似兜底 --------------------------------
     limit_summary: dict = {}
@@ -259,7 +313,8 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
                 limit_summary["max_streak"] = max([int(p.get("lbc") or 1) for p in pool] or [1])
             pool_ok = True
         except src.SourceError as exc:
-            warnings.append("%s池失败(改用近似口径): %s" % ("涨停" if kind == "zt" else "跌停", exc))
+            _record_failure(sources, warnings, exc,
+                            "%s池失败(改用近似口径)" % ("涨停" if kind == "zt" else "跌停"))
     approx = metrics.limit_from_pct(stocks)
     if not pool_ok:
         limit_summary = {"up": approx["up"], "down": approx["down"],
@@ -289,7 +344,7 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
                             for r in reversed(margin_rows)],
             }
     except src.SourceError as exc:
-        warnings.append("两融失败: %s" % exc)
+        _record_failure(sources, warnings, exc, "两融失败")
 
     # 7) 中美国债收益率(东财,可失败) -------------------------------------
     yields: dict = {"available": False, "reason": "东财收益率接口不可用或限流"}
@@ -298,7 +353,7 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
         sources.append(rec.as_dict())
         yields = metrics.yield_curve(yield_rows, config.YIELD_FIELDS)
     except src.SourceError as exc:
-        warnings.append("国债收益率失败: %s" % exc)
+        _record_failure(sources, warnings, exc, "国债收益率失败")
 
     # 8) 北向(交易所已停止实时披露) --------------------------------------
     northbound = {"available": False,
@@ -306,15 +361,9 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
 
     # 9) 宽基 ETF 份额(东财 f84 = 总份额,必须逐只用 stock/get 取) ----------
     etf: dict = {"available": False, "reason": "东财 ETF 接口不可用"}
-    etf_rows: list[tuple[str, str, dict]] = []
-    for secid, name in config.ETFS:
-        try:
-            data, rec = src.fetch_etf_one(secid)
-            sources.append(rec.as_dict())
-            if data:
-                etf_rows.append((secid, name, data))
-        except src.SourceError as exc:
-            warnings.append("ETF %s 失败: %s" % (name, exc))
+    etf_rows, etf_recs, etf_warns = fetch_etfs(config.ETFS, src.fetch_etf_one, config.ETF_BREAKER)
+    sources.extend(etf_recs)
+    warnings.extend(etf_warns)
     if etf_rows:
         history_rows = _load_history(_history_path(out_dir))
         prev = next((r for r in reversed(history_rows)
@@ -449,6 +498,8 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
     regime = {**regime_calc, "label": metrics.regime_label(regime_calc["score"], config.REGIME_BANDS),
               "factors": factors,
               "note": "权重只对可用因子归一化;缺失因子不参与打分,也不按 0 分计入。"}
+    regime["validation"] = (validate.validate_regime_proxy(primary) if primary
+                            else {"available": False, "reason": "无沪深300日线"})
 
     # 回测 -------------------------------------------------------------
     backtest_result = {"enabled": False}
@@ -485,7 +536,8 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
 
     # 图表数据(Vela 用):最近 300 根 OHLCV,time 为 epoch 毫秒
     charts: dict[str, dict] = {}
-    for code, name in (("sh000300", "沪深300"), ("sh000001", "上证指数")):
+    for code in config.CHART_EMBED:
+        name = config.CHART_SYMBOLS[code]
         bars = klines.get(code) or []
         if not bars:
             continue
@@ -500,6 +552,10 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
         }
 
     # 落盘 -------------------------------------------------------------
+    n_failed = sum(1 for s in sources if not s.get("ok"))
+    if n_failed and not warnings:                      # 计数自检:失败必有告警
+        warnings.append("计数自检: 有 %d 条请求失败但未产生告警" % n_failed)
+
     history_path = _history_path(out_dir)
     history = _load_history(history_path)
     snapshot = {
@@ -513,6 +569,7 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
             "all_a_expected": 5900,
             "sources_total": len(sources),
             "sources_ok": sum(1 for s in sources if s.get("ok")),
+            "sources_failed": n_failed,
             "factors_used": len(regime_calc["used"]),
             "factors_total": len(factors),
         },

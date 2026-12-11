@@ -52,6 +52,7 @@ SCRIPT = """
 <script>
 (function () {
   var embedded = JSON.parse(document.getElementById('vela-data').textContent);
+  var names = JSON.parse(document.getElementById('vela-names').textContent);
   var lib = window.Vela || {};
   var Chart = lib.Vela || lib.default || lib;
   var el = document.getElementById('chart');
@@ -76,7 +77,7 @@ SCRIPT = """
       status.className = 'chart-note err';
       return false;
     }
-    var name = embedded[state.symbol] ? embedded[state.symbol].name : state.symbol;
+    var name = names[state.symbol] || (embedded[state.symbol] ? embedded[state.symbol].name : state.symbol);
     status.className = 'chart-note';
     status.textContent = name + ' · ' + bars.length + ' 根 · ' + label(state.scale) +
       (info && info.as_of ? ' · 数据截至 ' + info.as_of : '') +
@@ -90,7 +91,7 @@ SCRIPT = """
   }
   function renderLocal() {
     var item = embedded[state.symbol];
-    if (!item) { return; }
+    if (!item) { fetchBars(); return; }
     draw(item.bars, null);
   }
   function fetchBars() {
@@ -105,13 +106,15 @@ SCRIPT = """
         draw(data.bars, data);
       })
       .catch(function (err) {
+        var has = !!embedded[state.symbol];
+        if (has) { renderLocal(); }
         status.className = 'chart-note err';
-        status.textContent = '联网取数失败：' + err.message + '（继续显示本地快照）';
-        renderLocal();
+        status.textContent = '联网取数失败：' + err.message +
+          (has ? '（继续显示本地快照）' : '（该标的无离线数据，需由 python -m market.serve 提供联网取数）');
       });
   }
   function load() {
-    if (state.live || state.scale !== 240) { fetchBars(); } else { renderLocal(); }
+    if (state.live || state.scale !== 240 || !embedded[state.symbol]) { fetchBars(); } else { renderLocal(); }
   }
   function setLive(on) {
     state.live = on;
@@ -190,9 +193,22 @@ def render(snap: dict) -> str:
         }
     payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
-    symbol_tabs = "".join(
-        f'<button data-symbol="{esc(k)}" class="{"on" if i == 0 else ""}">{esc(v["name"])}</button>'
-        for i, (k, v) in enumerate(payload.items()))
+    # 按钮与 /api/bars 白名单同源(config.CHART_SYMBOLS);未内嵌的标的标注「联网」
+    names = dict(config.CHART_SYMBOLS)
+    for k, v in payload.items():
+        names.setdefault(k, v["name"])
+    order = list(payload) + [k for k in names if k not in payload]
+    tabs = []
+    for i, k in enumerate(order):
+        cls = "on" if i == 0 else ""
+        if k in payload:
+            tabs.append(f'<button data-symbol="{esc(k)}" class="{cls}">{esc(names[k])}</button>')
+        else:
+            tabs.append(f'<button data-symbol="{esc(k)}" class="{cls}" '
+                        f'title="离线快照未内嵌，点击即经本机服务联网取数">{esc(names[k])} ·联网</button>')
+    symbol_tabs = "".join(tabs)
+    names_json = json.dumps(names, ensure_ascii=False, separators=(",", ":"))
+    online_only = [names[k] for k in order if k not in payload]
     scale_tabs = "".join(
         f'<button data-scale="{s}" class="{"on" if s == 240 else ""}">{esc(name)}</button>'
         for s, name in SCALES)
@@ -234,7 +250,10 @@ def render(snap: dict) -> str:
   <code>vela.global.min.js</code> 本地加载；联网只发生在点「实时」/切分钟周期时，
   请求发往本机 <code>/api/bars</code>，可随时断开。
 </div>
+<div class="chart-note">离线内嵌 {len(payload)} 个标的（{esc('、'.join(names[k] for k in payload))}）；
+  {esc('、'.join(online_only)) or '无'} 只能联网查看（需本机 <code>python -m market.serve</code>）。</div>
 <div id="vela-data" type="application/json" style="display:none">{payload_json}</div>
+<div id="vela-names" type="application/json" style="display:none">{names_json}</div>
 {SCRIPT}"""
     return shell("K 线 · 市场实验室", body, snap, active="chart")
 

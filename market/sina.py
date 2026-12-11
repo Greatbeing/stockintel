@@ -50,8 +50,11 @@ def _get_text(url: str, name: str, timeout: int = 20, retries: int = 3,
             rec.fetched_at = _now()
             rec.error = f"{type(exc).__name__}: {exc}"
             last = exc
-            time.sleep(min(4.0, 0.7 * (2 ** (attempt - 1))))
-    raise SourceError(f"{name} 抓取失败: {last}")
+            if attempt < retries:                    # 最后一次失败后不再空等
+                time.sleep(min(4.0, 0.7 * (2 ** (attempt - 1))))
+    err = SourceError(f"{name} 抓取失败: {last}")
+    err.record = rec
+    raise err
 
 
 # ------------------------------------------------------------------ 全 A 快照
