@@ -257,6 +257,18 @@ class TestRender(unittest.TestCase):
         text = json.dumps(snap, ensure_ascii=False)
         self.assertEqual(json.loads(text)["trade_date"], "2026-12-11")
 
+    def test_chart_page_renders_without_js_runtime(self):
+        from market import chart_page
+        snap = self._snapshot()
+        snap["charts"] = {"sh000300": {"name": "沪深300", "bars": [
+            {"time": 1796918400000, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 10.0}]}}
+        html = chart_page.render(snap)
+        self.assertIn("vela-data", html)
+        self.assertIn("沪深300", html)
+        self.assertIn("vela.global.min.js", html)
+        self.assertIn("Vela", html)                 # 归属声明必须在页面上
+        self.assertIn("1796918400000", html)        # 数据内联,不依赖接口
+
 
 if __name__ == "__main__":
     unittest.main()

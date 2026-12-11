@@ -82,6 +82,7 @@ def page(title: str, body: str, active: str = "") -> str:
 <title>{esc(title)}</title><style>{CSS}{EXTRA_CSS}</style></head>
 <body><div class="wrap">
 <nav class="topnav"><a class="home" href="index.html">stockintel · 市场实验室</a>{nav}
+<a class="nav chart" href="chart.html">K 线</a>
 <a class="nav bench" href="benchmark.html">对标</a></nav>
 {body}
 <footer>
@@ -653,6 +654,9 @@ def build(snapshot_path: str | Path, out_dir: str | Path | None = None) -> list[
     bench_path = out / "benchmark.html"
     bench_path.write_text(render_benchmark(snap), encoding="utf-8")
     written.append(bench_path)
+    # 交互式 K 线页(依赖 market/web 下安装的 Vela;缺失时只跳过图表库文件)
+    from . import chart_page
+    written.extend(chart_page.build(snapshot_path, out))
     return written
 
 
