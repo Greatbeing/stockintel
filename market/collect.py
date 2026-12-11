@@ -156,28 +156,46 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
     raw_dir.mkdir(parents=True, exist_ok=True)
     today = datetime.now().strftime("%Y-%m-%d")
 
-    # 1) 全 A 逐票快照(带本地缓存) --------------------------------------
+    # 1) 全 A 逐票快照(东财优先,新浪兜底,带本地缓存) --------------------
     cache = raw_dir / ("all_a_%s.json" % today.replace("-", ""))
     stocks: list[dict] = []
+    all_a_source = None
     if cache.is_file() and not refresh:
         try:
             cached = json.loads(cache.read_text(encoding="utf-8"))
             stocks = cached.get("rows") or []
+            all_a_source = cached.get("source")
             sources.extend(cached.get("sources") or [])
-            _log(log, "[cache] 全A快照 %d 只(缓存)" % len(stocks))
+            _log(log, "[cache] 全A快照 %d 只(缓存, 源=%s)" % (len(stocks), all_a_source))
         except (json.JSONDecodeError, OSError):
             stocks = []
     if not stocks:
         try:
+            raw_rows, recs = src.fetch_all_a_em()
+            stocks = src.normalize_em_rows(raw_rows)
+            if len(stocks) >= 3000:
+                all_a_source = "eastmoney"
+                sources.extend(r.as_dict() for r in recs)
+                _log(log, "[ok] 全A快照 %d 只(东财 %d 页, 含行业字段)" % (len(stocks), len(recs)))
+            else:
+                stocks = []
+        except src.SourceError as exc:
+            warnings.append("东财全A失败,回退新浪: %s" % exc)
+            _log(log, "[retry] 东财全A失败,回退新浪")
+    if not stocks:
+        try:
             raw_rows, recs = sina.fetch_all_a_sina()
             stocks = normalize_sina_rows(raw_rows)
+            all_a_source = "sina"
             sources.extend(r.as_dict() for r in recs)
-            cache.write_text(json.dumps({"rows": stocks, "sources": [r.as_dict() for r in recs]},
-                                        ensure_ascii=False), encoding="utf-8")
             _log(log, "[ok] 全A快照 %d 只(新浪 %d 页)" % (len(stocks), len(recs)))
         except src.SourceError as exc:
             warnings.append("全A快照失败: %s" % exc)
             _log(log, "[fail] 全A快照")
+    if stocks:
+        cache.write_text(json.dumps({"rows": stocks, "source": all_a_source,
+                                     "sources": [s for s in sources if s.get("name", "").startswith("全A")]},
+                                    ensure_ascii=False), encoding="utf-8")
 
     # 2) 指数实时 -------------------------------------------------------
     hq_payload: dict[str, str] = {}
@@ -211,15 +229,19 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
     primary = klines.get(primary_code) or []
     trade_date = primary[-1]["date"] if primary else (date_str or today)
 
-    # 4) 行业板块(新浪) -------------------------------------------------
+    # 4) 行业:优先用逐票行业字段自算,拿不到再用新浪行业板块 -----------------
     industries: list[dict] = []
-    try:
-        text, rec = sina.fetch_industry_text()
-        sources.append(rec.as_dict())
-        industries = metrics.parse_sina_industry(text)
-        _log(log, "[ok] 行业板块 %d 个" % len(industries))
-    except src.SourceError as exc:
-        warnings.append("行业板块失败: %s" % exc)
+    industries = metrics.industry_table(stocks) if any(s.get("industry") for s in stocks[:200]) else []
+    if industries:
+        _log(log, "[ok] 行业(逐票聚合) %d 个" % len(industries))
+    else:
+        try:
+            text, rec = sina.fetch_industry_text()
+            sources.append(rec.as_dict())
+            industries = metrics.parse_sina_industry(text)
+            _log(log, "[ok] 行业板块(新浪) %d 个" % len(industries))
+        except src.SourceError as exc:
+            warnings.append("行业板块失败: %s" % exc)
 
     # 5) 涨跌停池(东财,可失败) + 近似兜底 --------------------------------
     limit_summary: dict = {}
@@ -281,6 +303,56 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
     # 8) 北向(交易所已停止实时披露) --------------------------------------
     northbound = {"available": False,
                   "reason": "交易所自 2024-08-19 起停止披露沪深港通实时净买入,本页不再展示"}
+
+    # 9) 宽基 ETF 份额(东财 f84 = 总份额,必须逐只用 stock/get 取) ----------
+    etf: dict = {"available": False, "reason": "东财 ETF 接口不可用"}
+    etf_rows: list[tuple[str, str, dict]] = []
+    for secid, name in config.ETFS:
+        try:
+            data, rec = src.fetch_etf_one(secid)
+            sources.append(rec.as_dict())
+            if data:
+                etf_rows.append((secid, name, data))
+        except src.SourceError as exc:
+            warnings.append("ETF %s 失败: %s" % (name, exc))
+    if etf_rows:
+        history_rows = _load_history(_history_path(out_dir))
+        prev = next((r for r in reversed(history_rows)
+                     if r.get("etf") and r.get("date") != trade_date), None)
+        prev_etf = (prev or {}).get("etf") or {}
+        rows = []
+        for secid, name, data in etf_rows:
+            price = metrics.to_float(data.get("f43"))
+            shares = metrics.to_float(data.get("f84"))
+            if price is None or shares is None:
+                continue
+            price = price / 1000.0                      # 价格字段是 ×1000 的整数
+            shares = shares                             # 份
+            prev_shares = metrics.to_float(prev_etf.get(secid))
+            rows.append({
+                "secid": secid, "code": str(data.get("f57") or secid.split(".")[-1]),
+                "name": name, "price": round(price, 3),
+                "pct": (round(metrics.to_float(data.get("f170")) / 100.0, 2)
+                        if metrics.to_float(data.get("f170")) is not None else None),
+                "amount_yi": round((metrics.to_float(data.get("f48")) or 0) / 1e8, 2),
+                "shares_yi": round(shares / 1e8, 2),
+                "scale_yi": round(shares * price / 1e8, 1),
+                "inflow_yi": (round((shares - prev_shares * 1e8) * price / 1e8, 2)
+                              if prev_shares else None),
+            })
+        if rows:
+            etf = {
+                "available": True, "as_of": trade_date,
+                "source": "东财 f84(总份额),规模 = 份额 × 收盘价",
+                "has_prev": bool(prev_etf), "prev_date": (prev or {}).get("date"),
+                "rows": rows,
+                "total_scale_yi": round(sum(r["scale_yi"] for r in rows), 1),
+                "total_shares_yi": round(sum(r["shares_yi"] for r in rows), 1),
+                "amount_yi": round(sum(r["amount_yi"] for r in rows), 1),
+                "inflow_yi": (round(sum(r["inflow_yi"] for r in rows if r["inflow_yi"] is not None), 2)
+                              if any(r["inflow_yi"] is not None for r in rows) else None),
+            }
+            _log(log, "[ok] 宽基ETF %d 只, 合计规模 %.0f 亿" % (len(rows), etf["total_scale_yi"]))
 
     # ---------------------------------------------------------------- 计算
     breadth = metrics.breadth(stocks)
@@ -451,6 +523,7 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
             "indices": index_rows, "industries": industries,
             "commodities": commodities, "fx": fx,
             "margin": margin, "northbound": northbound, "yields": yields, "erp": erp,
+            "etf": etf,
             "freshness": {
                 "all_a": metrics.freshness(trade_date, today, config.STALE_WARN_DAYS, config.STALE_BAD_DAYS),
                 "margin": metrics.freshness(margin.get("as_of"), today,
@@ -475,6 +548,7 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
         "pb_median": valuation.get("pb_median"), "adv_ratio": breadth.get("adv_ratio"),
         "amount_yi": breadth.get("amount_yi"), "erp": erp.get("value"),
         "regime_score": regime_calc.get("score"),
+        "etf": {r["secid"]: r["shares_yi"] for r in (etf.get("rows") or [])},
     })
 
     out_path = out_dir / ("market_%s.json" % trade_date.replace("-", ""))

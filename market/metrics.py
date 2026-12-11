@@ -212,6 +212,44 @@ def limit_from_pct(stocks: Sequence[dict]) -> dict[str, Any]:
     return {"up": up, "down": down, "up_top": up_names, "method": "approx"}
 
 
+# ------------------------------------------------------------------ 行业
+def industry_table(stocks: Sequence[dict], min_members: int = 5) -> list[dict]:
+    """按逐票的行业字段聚合,自算行业宽度与成交额占比。
+
+    比直接用第三方行业指数更可复算:每个行业的数字都能由成分股逐票加总。
+    """
+    groups: dict[str, list[dict]] = {}
+    total_amount = 0.0
+    for s in stocks:
+        ind = (s.get("industry") or "").strip()
+        pct = to_float(s.get("pct"))
+        price = to_float(s.get("price"))
+        if not ind or pct is None or price is None:
+            continue
+        groups.setdefault(ind, []).append(s)
+        total_amount += to_float(s.get("amount")) or 0.0
+    rows = []
+    for ind, members in groups.items():
+        if len(members) < min_members:
+            continue
+        pcts = [to_float(m.get("pct")) for m in members]
+        pcts = [p for p in pcts if p is not None]
+        amt = sum((to_float(m.get("amount")) or 0.0) for m in members)
+        adv = sum(1 for p in pcts if p > 0)
+        leader = max(members, key=lambda m: to_float(m.get("pct")) or -999)
+        rows.append({
+            "industry": ind,
+            "members": len(members),
+            "pct": round(median(pcts), 2) if pcts else None,
+            "adv_ratio": round(adv / len(pcts) * 100, 1) if pcts else None,
+            "amount_yi": round(amt / 1e8, 1),
+            "amount_share": round(amt / total_amount * 100, 2) if total_amount else None,
+            "leader": leader.get("name"),
+        })
+    rows.sort(key=lambda r: (r["pct"] is None, -(r["pct"] or 0)))
+    return rows
+
+
 # ------------------------------------------------------------------ 状态打分
 def regime_score(factors: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """按权重合成市场状态分。

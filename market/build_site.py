@@ -52,6 +52,12 @@ PANELS = [
         "qt": "对标 QT「在研量化策略簇」——他们只展示跑赢的曲线，这里只回答值不值得信",
         "framework": "成本内建 × 样本内外分段 × 参数网格 × 随机基准",
     },
+    {
+        "id": "etf", "no": "07", "title": "宽基 ETF 资金流",
+        "sub": "配置盘的钱是从 ETF 申赎进的，不是从二级市场成交额看出来的",
+        "qt": "对标 QT「国家队入市救场」的宽基 ETF 申赎净流入",
+        "framework": "份额(f84) × 价格 = 规模；净流入 = Δ份额 × 收盘价",
+    },
 ]
 
 BENCH = {
@@ -86,7 +92,7 @@ def page(title: str, body: str, active: str = "") -> str:
 <a class="nav bench" href="benchmark.html">对标</a></nav>
 {body}
 <footer>
-  由 stockintel.market 生成 · 数据日 <b>{esc(CURRENT['trade_date'])}</b> ·
+  由 stockintel.market 生成 · 数据日 <b>{esc(CURRENT.get('trade_date') or '—')}</b> ·
   {esc(config.DISCLAIMER)}
 </footer></div></body></html>"""
 
@@ -567,6 +573,65 @@ def panel_backtest(snap: dict) -> str:
 ])}"""
 
 
+# ------------------------------------------------------------------ 面板 07
+def panel_etf(snap: dict) -> str:
+    etf = snap["market"].get("etf") or {}
+    if not etf.get("available"):
+        return (head(PANELS[6]) + data_health(snap) +
+                f'<div class="banner warn">ETF 数据缺失：{esc(etf.get("reason", "未知"))}</div>')
+    rows = etf["rows"]
+    has_prev = etf.get("has_prev")
+    inflow = etf.get("inflow_yi")
+    if has_prev and inflow is not None:
+        judge = ("净申购 %.0f 亿元" % inflow) if inflow >= 0 else ("净赎回 %.0f 亿元" % abs(inflow))
+        detail = ("与 %s 的份额相比；份额增加 = 申购 = 资金流入，份额减少 = 赎回 = 资金流出。"
+                  % esc(etf.get("prev_date") or "上一交易日"))
+    else:
+        judge = "首日快照，明日起可算净流入"
+        detail = ("净流入 = Δ份额 × 收盘价，需要相邻两个交易日的份额。本次已把份额写入 "
+                  "data/market_history.jsonl，下一交易日自动出现环比。")
+    body_rows = ""
+    for r in rows:
+        inflow_cell = ("—" if r.get("inflow_yi") is None
+                       else pct(r["inflow_yi"], 2, sign=True).replace("%", " 亿"))
+        body_rows += (f"<tr><td>{esc(r['name'])}</td><td>{esc(r['code'])}</td>"
+                      f"<td>{num(r['price'], 3)}</td><td>{pct(r['pct'])}</td>"
+                      f"<td>{num(r['shares_yi'], 1)}</td><td>{num(r['scale_yi'], 0)}</td>"
+                      f"<td>{num(r['amount_yi'], 1)}</td><td>{inflow_cell}</td></tr>")
+    return f"""
+{head(PANELS[6])}
+{data_health(snap)}
+{verdict(judge, detail)}
+<h2><em>合计</em>{len(rows)} 只核心宽基 ETF</h2>
+{kv([
+    ("合计规模", f"{etf['total_scale_yi']:,.0f} 亿", "份额 × 收盘价"),
+    ("合计份额", f"{etf['total_shares_yi']:,.0f} 亿份", "东财 f84 总份额"),
+    ("当日成交额", f"{etf['amount_yi']:,.0f} 亿", "二级市场成交，不是申赎"),
+    ("当日净流入", (f"{inflow:+,.0f} 亿" if (has_prev and inflow is not None) else "—"),
+     "Δ份额 × 价格" if has_prev else "需要两日份额"),
+])}
+<h2><em>明细</em>逐只份额与规模</h2>
+<div class="scroll"><table>
+<thead><tr><th>ETF</th><th>代码</th><th>价格</th><th>当日</th><th>份额(亿份)</th>
+<th>规模(亿)</th><th>成交额(亿)</th><th>净流入(亿)</th></tr></thead>
+<tbody>{body_rows}</tbody></table></div>
+<div class="note">口径：净流入 =（今日总份额 − 上一交易日总份额）× 今日收盘价。
+份额取东财 f84（总份额），规模 = 份额 × 价格。
+<b>成交额不等于净流入</b>：二级市场买卖不改变份额，只有申购赎回才改变。</div>
+{triggers([
+    "单日合计净申购超过 <b>200 亿</b>：配置盘在借道 ETF 入场，通常对应国家队或保险资金。",
+    "连续 3 日净申购且指数不涨：托底资金在接，但市场情绪未修复。",
+    "单日净赎回超过 <b>100 亿</b>：机构在撤，小盘股波动通常随后放大。",
+    "沪深300 ETF 净申购但中证1000 ETF 净赎回：资金从中小盘切向大盘，风格切换信号。",
+])}
+{limits([
+    "净流入需要相邻两日份额；本项目从接入日起逐日积累，首日只能给份额与规模。",
+    "份额为总份额，未剔除份额折算（如 1 拆 N）造成的跳变；遇到折算日会出现假流入，需人工核对。",
+    "ETF 池只覆盖 10 只核心宽基，不含行业/主题 ETF，因此不能代表全市场 ETF 资金。",
+    "份额为东财实时字段，收盘后取当日最终值；盘中取到的是盘中值，不适合与昨日收盘份额直接相减。",
+])}"""
+
+
 # ------------------------------------------------------------------ 目录 / 对标
 def render_index(snap: dict) -> str:
     cards = []
@@ -580,7 +645,7 @@ def render_index(snap: dict) -> str:
 <div class="panel-head">
   <div class="no">STOCKINTEL · MARKET LAB</div>
   <h1>市场实验室</h1>
-  <div class="sub">六个面板，每个都回答「现在什么状态、由什么决定、什么条件下会变」。</div>
+  <div class="sub">七个面板，每个都回答「现在什么状态、由什么决定、什么条件下会变」。</div>
 </div>
 {data_health(snap)}
 {kv([
@@ -639,7 +704,7 @@ def build(snapshot_path: str | Path, out_dir: str | Path | None = None) -> list[
     out.mkdir(parents=True, exist_ok=True)
     renderers = {
         "breadth": panel_breadth, "rotation": panel_rotation, "valuation": panel_valuation,
-        "rates": panel_rates, "cross": panel_cross, "backtest": panel_backtest,
+        "rates": panel_rates, "cross": panel_cross, "backtest": panel_backtest, "etf": panel_etf,
     }
     written = []
     for p in PANELS:

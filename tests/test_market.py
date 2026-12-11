@@ -269,6 +269,37 @@ class TestRender(unittest.TestCase):
         self.assertIn("Vela", html)                 # 归属声明必须在页面上
         self.assertIn("1796918400000", html)        # 数据内联,不依赖接口
 
+    def test_etf_panel_first_day_is_honest(self):
+        from market import build_site
+        snap = self._snapshot()
+        snap["market"]["etf"] = {
+            "available": True, "as_of": "2026-12-11", "has_prev": False, "prev_date": None,
+            "inflow_yi": None, "total_scale_yi": 10361.0, "total_shares_yi": 3969.0,
+            "amount_yi": 418.0,
+            "rows": [{"secid": "1.510300", "code": "510300", "name": "沪深300ETF",
+                      "price": 4.067, "pct": -0.64, "amount_yi": 44.5, "shares_yi": 594.5,
+                      "scale_yi": 2418.0, "inflow_yi": None}],
+        }
+        html = build_site.panel_etf(snap)
+        self.assertIn("首日快照", html)
+        self.assertIn("需要两日份额", html)
+        self.assertIn("成交额不等于净流入", html.replace("<b>", "").replace("</b>", ""))
+
+    def test_etf_inflow_when_prev_exists(self):
+        from market import build_site
+        snap = self._snapshot()
+        snap["market"]["etf"] = {
+            "available": True, "as_of": "2026-12-11", "has_prev": True, "prev_date": "2026-12-10",
+            "inflow_yi": 128.5, "total_scale_yi": 10361.0, "total_shares_yi": 3969.0,
+            "amount_yi": 418.0,
+            "rows": [{"secid": "1.510300", "code": "510300", "name": "沪深300ETF",
+                      "price": 4.067, "pct": -0.64, "amount_yi": 44.5, "shares_yi": 594.5,
+                      "scale_yi": 2418.0, "inflow_yi": 128.5}],
+        }
+        html = build_site.panel_etf(snap)
+        self.assertIn("净申购", html)
+        self.assertIn("2026-12-10", html)
+
 
 if __name__ == "__main__":
     unittest.main()

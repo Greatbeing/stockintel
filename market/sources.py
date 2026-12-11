@@ -159,6 +159,84 @@ def fetch_all_a(workers: int = 3) -> tuple[list[dict], list[SourceRecord]]:
     return rows, recs
 
 
+def fetch_all_a_em(workers: int = 4) -> tuple[list[dict], list[SourceRecord]]:
+    """东财全 A 快照(含行业字段 f100)。不可用时由上层回退到新浪。"""
+    fields = "f2,f3,f6,f8,f9,f12,f14,f20,f21,f23,f100"
+    first_url = _clist_page(1, config.ALL_A_FS, fields)["url"]
+    first, rec0 = fetch_json(first_url, "全A·东财首页", retries=2)
+    data = (first or {}).get("data") or {}
+    total = int(data.get("total") or 0)
+    rows = list(data.get("diff") or [])
+    recs = [rec0]
+    if total > len(rows):
+        pages = (total + 99) // 100
+
+        def grab(pn: int) -> tuple[int, list[dict], SourceRecord]:
+            url = _clist_page(pn, config.ALL_A_FS, fields)["url"]
+            try:
+                payload, rec = fetch_json(url, f"全A·东财第{pn}页", timeout=25, retries=2)
+                chunk = ((payload or {}).get("data") or {}).get("diff") or []
+                rec.rows = len(chunk)
+                return pn, chunk, rec
+            except SourceError as exc:
+                return pn, [], SourceRecord(name=f"全A·东财第{pn}页", url=url, ok=False,
+                                            error=str(exc), fetched_at=_now())
+
+        got: dict[int, list[dict]] = {}
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for pn, chunk, rec in pool.map(grab, range(2, pages + 1)):
+                recs.append(rec)
+                if chunk:
+                    got[pn] = chunk
+        for pn in sorted(got):
+            rows.extend(got[pn])
+        rec0.rows = len(rows)
+        if len(got) < pages - 1:
+            rec0.error = "缺页 %d/%d" % (pages - 1 - len(got), pages - 1)
+    return rows, recs
+
+
+def normalize_em_rows(rows: list[dict]) -> list[dict]:
+    """东财 f 字段 -> 统一字段。'-' 一律转 None,不做 0 填充。"""
+    def f(row, key):
+        value = row.get(key)
+        if value in ("-", "", None):
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    out = []
+    for row in rows:
+        out.append({
+            "code": str(row.get("f12") or ""),
+            "name": row.get("f14"),
+            "price": f(row, "f2"), "pct": f(row, "f3"), "amount": f(row, "f6"),
+            "turnover": f(row, "f8"), "pe": f(row, "f9"),
+            "mktcap_wan": f(row, "f20"), "float_wan": f(row, "f21"), "pb": f(row, "f23"),
+            "industry": (row.get("f100") or "").strip() or None,
+        })
+    return out
+
+
+def fetch_etf_one(secid: str) -> tuple[dict, SourceRecord]:
+    """单只 ETF 详情。
+
+    注意:ulist 批量接口里的 f84 与 stock/get 的 f84 不是同一个量纲
+    (510300 在 ulist 里是 1.13 亿,在 stock/get 里是 594.5 亿份),
+    份额必须用 stock/get 取,否则规模会差两个数量级。
+    """
+    qs = urllib.parse.urlencode({
+        "secid": secid,
+        "fields": "f43,f57,f58,f84,f85,f86,f116,f169,f170,f47,f48,f168",
+    })
+    url = f"{config.EM_PUSH}/api/qt/stock/get?{qs}"
+    payload, rec = fetch_json(url, f"ETF·{secid}")
+    rec.rows = 1 if (payload or {}).get("data") else 0
+    return (payload or {}).get("data") or {}, rec
+
+
 def fetch_indices() -> tuple[list[dict], SourceRecord]:
     secids = ",".join(s for s, _, _ in config.INDICES)
     qs = urllib.parse.urlencode({
