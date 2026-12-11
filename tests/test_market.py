@@ -1,0 +1,262 @@
+# -*- coding: utf-8 -*-
+"""market 模块单测:全部离线运行,不依赖网络与真实行情。
+
+覆盖点
+- 缺失值处理:接口返回 '-' 时必须是 None,不能被当成 0。
+- 状态打分:缺失因子不按 0 分计入,权重自动归一化。
+- 涨跌停近似:按板块价格笼子识别。
+- 回测:成本必须真实减少收益;随机基准可复现。
+- 渲染:关键区块存在、页面不引用任何外部资源、体积在预算内。
+"""
+
+from __future__ import annotations
+
+import json
+import unittest
+
+from market import backtest, build_html, metrics
+
+
+class TestBasics(unittest.TestCase):
+    def test_to_float_handles_missing(self):
+        self.assertIsNone(metrics.to_float("-"))
+        self.assertIsNone(metrics.to_float(None))
+        self.assertIsNone(metrics.to_float(""))
+        self.assertIsNone(metrics.to_float("nan"))
+        self.assertEqual(metrics.to_float("12.5"), 12.5)
+
+    def test_median_ignores_none(self):
+        self.assertEqual(metrics.median([1, None, 3]), 2)
+        self.assertIsNone(metrics.median([None, None]))
+
+
+class TestBreadthValuation(unittest.TestCase):
+    def test_breadth_counts(self):
+        stocks = [
+            {"price": 10, "pct": 2.0, "amount": 1e8},
+            {"price": 10, "pct": -1.0, "amount": 2e8},
+            {"price": 10, "pct": 0.0, "amount": 3e8},
+            {"price": None, "pct": None, "amount": 0},        # 停牌
+            {"price": 10, "pct": 6.0, "amount": 4e8},
+        ]
+        out = metrics.breadth(stocks)
+        self.assertEqual((out["adv"], out["dec"], out["flat"]), (2, 1, 1))
+        self.assertEqual(out["suspended"], 1)
+        self.assertEqual(out["total"], 4)
+        self.assertAlmostEqual(out["adv_ratio"], 50.0, places=1)
+        self.assertAlmostEqual(out["amount_yi"], 10.0, places=1)
+        self.assertEqual(out["up_5pct"], 1)
+
+    def test_valuation_excludes_negative_and_extreme(self):
+        stocks = [
+            {"pe": 10, "pb": 1.0},
+            {"pe": 20, "pb": 2.0},
+            {"pe": -5, "pb": 0.5},        # 亏损股,PE 剔除;PB 保留且破净
+            {"pe": 999, "pb": 80},        # 极端值剔除
+        ]
+        out = metrics.valuation(stocks)
+        self.assertEqual(out["pe_n"], 2)
+        self.assertAlmostEqual(out["pe_median"], 15.0)
+        self.assertEqual(out["pb_n"], 3)
+        self.assertAlmostEqual(out["below_book_ratio"], 33.3, places=1)
+
+
+class TestPercentileFreshness(unittest.TestCase):
+    def test_percentile_needs_samples(self):
+        out = metrics.percentile_or_none([1, 2, 3], 3, min_samples=10)
+        self.assertFalse(out["available"])
+        self.assertEqual(out["n"], 3)
+        out = metrics.percentile_or_none(list(range(1, 101)), 100, min_samples=10)
+        self.assertTrue(out["available"])
+        self.assertGreater(out["value"], 95)
+
+    def test_freshness_levels(self):
+        ok = metrics.freshness("2026-12-11", "2026-12-11", 1, 3)
+        self.assertEqual(ok["level"], "ok")
+        # T-1(如两融)在容忍范围内:滞后 1 个交易日仍算最新
+        self.assertEqual(metrics.freshness("2026-12-10", "2026-12-11", 1, 3)["level"], "ok")
+        # 滞后 2 个交易日 -> 黄
+        warn = metrics.freshness("2026-12-09", "2026-12-11", 1, 3)
+        self.assertEqual(warn["level"], "warn")
+        self.assertEqual(warn["lag_days"], 2)
+        bad = metrics.freshness("2026-12-03", "2026-12-11", 1, 3)
+        self.assertEqual(bad["level"], "bad")
+        self.assertEqual(metrics.freshness(None, "2026-12-11", 1, 3)["level"], "bad")
+
+    def test_trading_days_skips_weekend(self):
+        # 2026-12-04 周五 -> 2026-12-07 周一 = 1 个交易日
+        self.assertEqual(metrics.trading_days_between("2026-12-04", "2026-12-07"), 1)
+
+
+class TestRegime(unittest.TestCase):
+    def test_missing_factor_is_not_zero(self):
+        factors = {
+            "breadth": {"weight": 0.5, "available": True, "score": 80},
+            "valuation": {"weight": 0.5, "available": False, "reason": "样本不足"},
+        }
+        out = metrics.regime_score(factors)
+        self.assertEqual(out["score"], 80.0)          # 不是 (80*0.5 + 0*0.5)/1 = 40
+        self.assertEqual(out["coverage"], 0.5)
+        self.assertEqual(out["missing"], ["valuation"])
+
+    def test_all_missing_returns_none(self):
+        out = metrics.regime_score({"a": {"weight": 1.0, "available": False}})
+        self.assertIsNone(out["score"])
+
+    def test_label_bands(self):
+        bands = [(0, 25, "防御", ""), (25, 45, "防守", ""), (45, 60, "中性", "")]
+        self.assertEqual(metrics.regime_label(30, bands)["name"], "防守")
+        self.assertEqual(metrics.regime_label(None, bands)["name"], "无法判定")
+
+
+class TestLimitAndIndustry(unittest.TestCase):
+    def test_limit_rules_by_board(self):
+        stocks = [
+            {"code": "600000", "name": "浦发银行", "pct": 10.0},   # 主板涨停
+            {"code": "300001", "name": "特锐德", "pct": 10.0},     # 创业板未涨停
+            {"code": "300002", "name": "神州泰岳", "pct": 20.0},   # 创业板涨停
+            {"code": "688001", "name": "华兴源创", "pct": -20.0},  # 科创板跌停
+            {"code": "830799", "name": "艾融软件", "pct": 30.0},   # 北交所涨停
+            {"code": "600001", "name": "*ST 某某", "pct": 5.0},    # ST 涨停
+        ]
+        out = metrics.limit_from_pct(stocks)
+        self.assertEqual(out["up"], 4)
+        self.assertEqual(out["down"], 1)
+
+    def test_parse_sina_industry(self):
+        text = ('var S_Finance_bankuai_sinaindustry = {'
+                '"new_a":"new_a,玻璃行业,19,12.8,0.06,0.49,390513566,6491094613,sz002623,10.0,20.3,1.8,亚玛顿",'
+                '"new_b":"new_b,银行,40,7.5,-0.16,-1.2,191009399,3316581692,sz002608,1.4,7.9,0.1,江苏国信"}')
+        rows = metrics.parse_sina_industry(text)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["industry"], "玻璃行业")
+        self.assertGreater(rows[0]["pct"], rows[1]["pct"])
+        self.assertEqual(rows[0]["leader"], "亚玛顿")
+
+
+class TestBacktest(unittest.TestCase):
+    def _series(self):
+        closes = [100.0]
+        for i in range(400):
+            closes.append(closes[-1] * (1.004 if (i // 20) % 2 == 0 else 0.996))
+        return closes
+
+    def test_costs_reduce_returns(self):
+        closes = self._series()
+        free = backtest.run_ma_strategy(closes, 10, 30, 0.0, 0.0)["stats"]
+        paid = backtest.run_ma_strategy(closes, 10, 30, 5.0, 2.0)["stats"]
+        self.assertGreater(free["trades"], 0)
+        self.assertLess(paid["total_return"], free["total_return"])
+
+    def test_buy_and_hold_matches_price_change(self):
+        closes = [100, 110, 121]
+        out = backtest.buy_and_hold(closes)
+        self.assertAlmostEqual(out["stats"]["total_return"], 21.0, places=2)
+
+    def test_random_baseline_reproducible(self):
+        closes = self._series()
+        a = backtest.random_baseline(closes, 10, 50, 42, 5.0, 2.0)
+        b = backtest.random_baseline(closes, 10, 50, 42, 5.0, 2.0)
+        self.assertTrue(a["available"])
+        self.assertEqual(a["p50"], b["p50"])
+
+    def test_split_is_oos(self):
+        dates = ["2024-01-01", "2024-06-01", "2025-01-01", "2026-01-01"]
+        out = backtest.split_is_oos([1, 2, 3, 4], dates, "2024-12-31")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["oos"][0], 2)
+
+
+class TestRender(unittest.TestCase):
+    def _snapshot(self):
+        return {
+            "schema": "stockintel.market/1",
+            "generated_at": "2026-12-11 20:00:00",
+            "trade_date": "2026-12-11",
+            "session": "收盘后",
+            "elapsed_s": 12.3,
+            "coverage": {"all_a_rows": 5582, "sources_total": 3, "sources_ok": 3,
+                         "factors_used": 1, "factors_total": 2},
+            "market": {
+                "breadth": {"adv": 3000, "dec": 2500, "flat": 82, "total": 5582,
+                            "suspended": 0, "adv_ratio": 53.7, "median_pct": 0.2,
+                            "mean_pct": 0.1, "amount_yi": 17000.0, "up_5pct": 100, "down_5pct": 90},
+                "valuation": {"pe_median": 33.0, "pb_median": 2.3, "pe_n": 4000,
+                              "pb_n": 5400, "below_book_ratio": 10.0},
+                "limit": {"up": 50, "down": 5, "max_streak": 4, "up_top": [], "method": "exchange",
+                          "date": "2026-12-11", "available": True},
+                "amount_yi": 17000.0, "amount_ratio": 1.1, "amount_basis": "沪深300 量能",
+                "indices": [{"name": "沪深300", "asset": "A股", "available": True, "close": 3989.75,
+                             "pct": -0.68, "r5": -0.4, "r20": -1.0, "r60": 2.0,
+                             "percentile": {"available": True, "value": 57.6, "n": 1022},
+                             "as_of": "2026-12-11", "spark": [1, 2, 3], "ma20": 4000, "ma60": 3950}],
+                "industries": [{"industry": "银行", "members": 40, "pct": 1.0,
+                                "amount_yi": 300.0, "leader": "江苏银行"}],
+                "commodities": [{"name": "沪金主连", "unit": "元/克", "price": 789.0,
+                                 "pct": -1.8, "available": True}],
+                "fx": [{"name": "美元/离岸人民币", "unit": "元", "value": 6.68, "pct": None,
+                        "available": True}],
+                "margin": {"available": True, "as_of": "2026-12-10", "balance_yi": 22059.8,
+                           "chg_yi": 87.2, "share_of_float": 2.48, "history": []},
+                "northbound": {"available": False, "reason": "已停止披露"},
+                "yields": {"available": True, "as_of": "2026-12-11", "prev_as_of": "2026-12-10",
+                           "curve": {"cn_1y": 0.4, "cn_2y": 1.1, "cn_5y": 1.3, "cn_10y": 1.52,
+                                     "cn_30y": 1.98, "us_2y": 4.7, "us_5y": 4.7, "us_10y": 4.9,
+                                     "us_30y": 5.3},
+                           "filled_from_prev": [], "spread_cn_us_10y": -3.4,
+                           "cn_slope_10y_2y": 0.41},
+                "erp": {"available": True, "value": 1.5, "pe_median": 33.0, "cn10y": 1.52,
+                        "formula": "100 / PE - 10Y"},
+                "freshness": {},
+            },
+            "regime": {"score": 46.3, "coverage": 0.85, "used": ["breadth"],
+                       "missing": ["valuation"], "contributions": {"breadth": 53.7},
+                       "label": {"name": "中性", "hint": "多空混合"},
+                       "note": "缺失因子不参与打分",
+                       "factors": {
+                           "breadth": {"weight": 0.3, "available": True, "score": 53.7,
+                                       "detail": "上涨 3000 / 下跌 2500 家"},
+                           "valuation": {"weight": 0.15, "available": False,
+                                         "reason": "样本不足", "detail": "中位 PE 33.0"}}},
+            "backtest": {"enabled": True, "index": "沪深300", "range": ["2022-09-21", "2026-12-11"],
+                         "is_end": "20241231", "cost_bps": 5.0, "slip_bps": 2.0,
+                         "ma": {"fast": 20, "slow": 60, "stats": {"total_return": -1.9, "cagr": -0.5,
+                                                                  "vol": 11.8, "sharpe": 0.02,
+                                                                  "mdd": -22.8, "trades": 20}},
+                         "hold": {"total_return": 2.2, "cagr": 0.5, "vol": 17.6, "sharpe": 0.12,
+                                  "mdd": -24.8},
+                         "segments": {}, "grid": [{"fast": 20, "slow": 60, "cagr": -0.5,
+                                                   "sharpe": 0.02, "mdd": -22.8, "trades": 20}],
+                         "random": {"available": True, "n": 200, "p05": -0.5, "p50": 0.11, "p95": 0.62},
+                         "equity_ma": [], "equity_hold": []},
+            "sources": [{"name": "全A快照", "ok": True, "http": 200, "bytes": 1000, "ms": 200,
+                         "rows": 5582, "error": None}],
+            "warnings": [], "history_samples": 1, "log": [],
+        }
+
+    def test_render_has_sections_and_no_external_assets(self):
+        html = build_html.render(self._snapshot())
+        for marker in ("市场状态", "核心指标", "跨市场指数", "市场宽度", "行业轮动",
+                       "商品与汇率", "利率与资金", "策略回测", "数据血缘", "方法与口径"):
+            self.assertIn(marker, html)
+        self.assertNotIn("<script", html)
+        # 不允许引用任何外部资源(只允许 data: 内联图标与 svg 命名空间)
+        self.assertNotIn('src="http', html)
+        self.assertNotIn('href="http', html)
+        self.assertNotIn("@import", html)
+        self.assertNotIn("fonts.googleapis", html)
+        self.assertLess(len(html.encode("utf-8")), 200 * 1024)
+
+    def test_missing_factor_rendered_as_missing(self):
+        html = build_html.render(self._snapshot())
+        self.assertIn("未参与", html)
+        self.assertIn("样本不足", html)
+
+    def test_json_snapshot_roundtrip(self):
+        snap = self._snapshot()
+        text = json.dumps(snap, ensure_ascii=False)
+        self.assertEqual(json.loads(text)["trade_date"], "2026-12-11")
+
+
+if __name__ == "__main__":
+    unittest.main()

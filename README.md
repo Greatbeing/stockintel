@@ -74,6 +74,22 @@ python3 report/build_report.py --config examples/config.yaml
 
 见 [examples/report_example.md](examples/report_example.md)：3 只示例持仓的日报，含概览、复盘、待执行、风险提示、待核对五部分。
 
+## 市场实验室（新增）
+
+按研究框架组织的六个面板：市场状态与宽度 / 行业轮动 / 估值与股债性价比 / 利率与流动性 / 跨资产与商品 / 策略验证。
+每个面板回答「现在什么状态、由哪几个因子决定、什么条件下会变」，并标注口径与局限。
+
+```bash
+python -m market.collect                      # 采集当日快照（约 20 秒）
+python -m market.build_site data/market_*.json # 生成 8 个静态页面
+python -m market.serve --port 8791            # 本地预览 → http://127.0.0.1:8791/
+```
+
+- 数据源：新浪（主）+ 东财（备），全部免费接口，零第三方 Python 依赖。
+- 缺失就是缺失：没有历史样本不给分位，北向停止披露就留白，不用 0 或旧值顶替。
+- 回测：成本内建、样本内外分段、随机基准、参数网格全列。
+- 详见 [docs/MARKET.md](docs/MARKET.md)。
+
 ## 已知限制
 
 - LLM 点评的质量取决于免费模型额度与输入数据；额度耗尽时复盘步骤会报错停止

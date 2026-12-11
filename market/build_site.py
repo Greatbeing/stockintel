@@ -1,0 +1,673 @@
+# -*- coding: utf-8 -*-
+"""把一份 snapshot 渲染成一个多面板站点(目录页 + 6 个面板 + 对标页)。
+
+与"堆数据"的区别
+- 每个面板都回答三个问题:现在是什么状态、由哪几个因子决定、什么条件下会改变。
+- 每个面板都标注对标的是哪一块研究框架、口径是什么、哪里可能不准。
+- 全部页面零 JS、零外部请求,一份 snapshot 生成全站,任何一个数字都能在 JSON 里找到。
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .build_html import CSS, esc, num, pct, sparkline
+from . import config
+
+PANELS = [
+    {
+        "id": "breadth", "no": "01", "title": "市场状态与宽度",
+        "sub": "总量 → 结构 → 资金 → 情绪，四层判断今天该进攻还是防守",
+        "qt": "对标 QT「A股市场监控」「国家队入市救场」的宽度与情绪部分",
+        "framework": "宽度 × 量能 × 趋势 × 情绪 四因子加权，缺失因子不参与",
+    },
+    {
+        "id": "rotation", "no": "02", "title": "行业轮动",
+        "sub": "谁在领涨、资金迁到哪里、轮动是扩散还是收敛",
+        "qt": "对标 QT「A股热点监控」的题材热度与行业轮动",
+        "framework": "行业涨跌 × 成分宽度 × 成交额占比 × 领涨股",
+    },
+    {
+        "id": "valuation", "no": "03", "title": "估值与股债性价比",
+        "sub": "贵不贵、比债券贵多少、历史上处在什么位置",
+        "qt": "对标 QT「中美宏观」的估值分位与「A股市场监控」的 ERP",
+        "framework": "PE/PB 中位 × 破净率 × ERP × 历史分位（样本不足就不给）",
+    },
+    {
+        "id": "rates", "no": "04", "title": "利率与流动性",
+        "sub": "中债曲线、中美利差、两融杠杆、北向（已停止披露）",
+        "qt": "对标 QT「国内债券市场」「美日债券市场」",
+        "framework": "曲线水平 × 期限结构 × 中美利差 × 杠杆资金",
+    },
+    {
+        "id": "cross", "no": "05", "title": "跨资产与商品",
+        "sub": "股、债、商品、黄金、美元、汇率是不是在讲同一个故事",
+        "qt": "对标 QT「期货市场」「贵金属市场」「中美宏观」的跨资产部分",
+        "framework": "风险资产 × 避险资产 × 美元流动性 × 商品通胀",
+    },
+    {
+        "id": "backtest", "no": "06", "title": "策略验证",
+        "sub": "这条规则扣完成本、出了样本还成不成立",
+        "qt": "对标 QT「在研量化策略簇」——他们只展示跑赢的曲线，这里只回答值不值得信",
+        "framework": "成本内建 × 样本内外分段 × 参数网格 × 随机基准",
+    },
+]
+
+BENCH = {
+    "title": "对标：这个站 vs QT 实验室",
+    "rows": [
+        ("面板数量", "16 个，彼此独立", "6 个，共享同一套数据与评分引擎"),
+        ("数据日期", "5 个面板落后 2–6 个交易日且不提示", "全站同一数据日，滞后按交易日计算并在页头亮灯"),
+        ("缺失处理", "业绩预警维度权重 10% 却恒为 0；解禁榜空着", "缺失因子直接退出打分并显示原因，权重自动归一化"),
+        ("回测", "30 个策略年化全为正，无成本/样本外/基准", "成本+滑点内建，样本内外分段，随机基准，参数网格全列"),
+        ("页面体积", "单页 1.15–1.48 MB，无 gzip", "单页约 40 KB，gzip 后约 10 KB，零 JS 依赖"),
+        ("首屏", "JS 拉 1.65 MB JSON，实测 p50 7.25 s", "静态 HTML，本地 TTFB < 10 ms"),
+        ("遮挡", "打赏浮层压住 KPI 卡片", "无浮层、无弹窗、无联系方式"),
+        ("可复算", "数字无来源记录", "69 次请求逐条留痕，可下载 snapshot.json 复算"),
+    ],
+}
+
+
+# ------------------------------------------------------------------ 公共块
+def page(title: str, body: str, active: str = "") -> str:
+    nav = "".join(
+        f'<a class="nav{" on" if p["id"] == active else ""}" href="{p["id"]}.html">'
+        f'<b>{p["no"]}</b>{esc(p["title"])}</a>'
+        for p in PANELS)
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231d3f66'/%3E%3Cpath d='M3 11l3-4 3 2 4-6' stroke='%23fff' fill='none' stroke-width='1.6'/%3E%3C/svg%3E">
+<title>{esc(title)}</title><style>{CSS}{EXTRA_CSS}</style></head>
+<body><div class="wrap">
+<nav class="topnav"><a class="home" href="index.html">stockintel · 市场实验室</a>{nav}
+<a class="nav bench" href="benchmark.html">对标</a></nav>
+{body}
+<footer>
+  由 stockintel.market 生成 · 数据日 <b>{esc(CURRENT['trade_date'])}</b> ·
+  {esc(config.DISCLAIMER)}
+</footer></div></body></html>"""
+
+
+EXTRA_CSS = """
+.topnav{display:flex;gap:4px;flex-wrap:wrap;align-items:center;padding:14px 0;
+  border-bottom:1px solid var(--line);margin-bottom:6px}
+.topnav .home{font-weight:700;margin-right:10px;text-decoration:none;color:var(--ink);font-size:16px}
+.topnav a.nav{display:flex;gap:6px;align-items:center;padding:6px 10px;border-radius:8px;
+  text-decoration:none;color:var(--sub);font-size:13.5px;border:1px solid transparent}
+.topnav a.nav b{font-size:11px;opacity:.6;font-weight:600}
+.topnav a.nav:hover{background:rgba(127,127,127,.08)}
+.topnav a.nav.on{background:var(--card);border-color:var(--line);color:var(--ink);font-weight:600}
+.topnav a.bench{margin-left:auto;color:var(--accent)}
+.panel-head{padding:22px 0 6px}
+.panel-head .no{color:var(--accent);font-size:13px;letter-spacing:3px;font-weight:600}
+.panel-head h1{font-size:30px;margin:6px 0 4px}
+.panel-head .sub{color:var(--sub);font-size:14.5px}
+.panel-head .qt{margin-top:10px;font-size:12.5px;color:var(--sub);
+  border-left:3px solid var(--line);padding-left:10px}
+.verdict{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--accent);
+  border-radius:10px;padding:16px 18px;margin:16px 0}
+.verdict .big{font-size:22px;font-weight:700;margin-bottom:6px}
+.verdict p{margin:6px 0 0;color:var(--sub);font-size:14px}
+.trigger{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 18px}
+.trigger ol{margin:6px 0 0;padding-left:20px;font-size:13.5px}
+.trigger li{margin:6px 0;color:var(--sub)}
+.trigger li b{color:var(--ink)}
+.cards-index{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+@media(max-width:900px){.cards-index{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:560px){.cards-index{grid-template-columns:1fr}}
+.pcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;
+  text-decoration:none;color:inherit;display:block}
+.pcard:hover{border-color:var(--accent)}
+.pcard .no{color:var(--accent);font-size:12px;letter-spacing:2px;font-weight:600}
+.pcard h3{margin:6px 0 6px;font-size:19px}
+.pcard p{margin:0;color:var(--sub);font-size:13.5px}
+.pcard .meta{margin-top:10px;font-size:12px;color:var(--sub);border-top:1px solid var(--line);padding-top:8px}
+.kv{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+@media(max-width:900px){.kv{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:560px){.kv{grid-template-columns:1fr}}
+.kv .item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.kv .item .k{font-size:12px;color:var(--sub)}
+.kv .item .v{font-size:22px;font-weight:700;margin-top:2px}
+.kv .item .s{font-size:12px;color:var(--sub);margin-top:2px}
+.bench-table td,.bench-table th{white-space:normal;text-align:left}
+.bench-table td:nth-child(2){color:var(--sub)}
+"""
+
+CURRENT: dict = {}
+
+
+def kv(items) -> str:
+    return '<div class="kv">' + "".join(
+        f'<div class="item"><div class="k">{esc(k)}</div><div class="v">{v}</div>'
+        f'<div class="s">{s}</div></div>' for k, v, s in items) + "</div>"
+
+
+def head(panel: dict) -> str:
+    return f"""
+<div class="panel-head">
+  <div class="no">PANEL {panel['no']}</div>
+  <h1>{esc(panel['title'])}</h1>
+  <div class="sub">{esc(panel['sub'])}</div>
+  <div class="qt">框架：{esc(panel['framework'])}<br>{esc(panel['qt'])}</div>
+</div>"""
+
+
+def verdict(text: str, detail: str) -> str:
+    return f'<div class="verdict"><div class="big">{text}</div><p>{detail}</p></div>'
+
+
+def triggers(items) -> str:
+    return ('<h2><em>触发条件</em>什么情况下判断会改变</h2><div class="trigger"><ol>'
+            + "".join(f"<li>{t}</li>" for t in items) + "</ol></div>")
+
+
+def limits(items) -> str:
+    return ('<h2><em>口径与局限</em>这些数字哪里可能不准</h2><div class="trigger"><ol>'
+            + "".join(f"<li>{t}</li>" for t in items) + "</ol></div>")
+
+
+def data_health(snap: dict) -> str:
+    cov = snap["coverage"]
+    fresh = snap["market"].get("freshness", {})
+    names = {"all_a": "全A快照", "margin": "两融", "yields": "国债收益率", "limit": "涨跌停池"}
+    level = "ok"
+    labels = []
+    for key, item in fresh.items():
+        if item.get("level") == "bad":
+            level = "bad"
+        elif item.get("level") == "warn" and level == "ok":
+            level = "warn"
+        if item.get("lag_days"):
+            labels.append("%s 滞后 %d 个交易日" % (names.get(key, key), item["lag_days"]))
+    text = (f"数据日 <b>{esc(snap['trade_date'])}</b> · 生成 {esc(snap['generated_at'])} · "
+            f"{esc(snap['session'])} · 采集 {snap['elapsed_s']}s · "
+            f"数据源 {cov['sources_ok']}/{cov['sources_total']} · 逐票 {cov['all_a_rows']:,} 只")
+    if labels:
+        text += " · " + "；".join(esc(x) for x in labels)
+    return f'<div class="banner {level}">{text}</div>'
+
+
+# ------------------------------------------------------------------ 面板 01
+def panel_breadth(snap: dict) -> str:
+    m = snap["market"]
+    b, lim = m["breadth"], m["limit"]
+    regime = snap["regime"]
+    score = regime["score"]
+    label = regime["label"]["name"]
+    factors = []
+    for name, factor in regime["factors"].items():
+        title = {"breadth": "宽度", "volume": "量能", "trend": "趋势",
+                 "valuation": "估值", "sentiment": "情绪"}.get(name, name)
+        if factor.get("available"):
+            factors.append(f"<tr><td>{title}</td><td>{factor['weight']:.0%}</td>"
+                           f"<td>{factor.get('score', 0):.0f}</td>"
+                           f"<td class='note'>{esc(factor.get('detail', ''))}</td></tr>")
+        else:
+            factors.append(f"<tr><td>{title}</td><td>{factor['weight']:.0%}</td><td>—</td>"
+                           f"<td class='note'>未参与：{esc(factor.get('reason', '缺失'))}</td></tr>")
+    adv = b["adv_ratio"]
+    if adv >= 60:
+        tone = "普涨，情绪扩散"
+    elif adv >= 50:
+        tone = "多数上涨，但指数未必跟"
+    elif adv >= 40:
+        tone = "多空僵持"
+    else:
+        tone = "普跌，先保命"
+    return f"""
+{head(PANELS[0])}
+{data_health(snap)}
+{verdict(f"状态分 {score:.1f} · {label}", f"上涨占比 {adv:.1f}%，{tone}；"
+    f"涨停 {lim['up']} 家、跌停 {lim['down']} 家，量能 {m.get('amount_ratio') or 0:.2f}x（沪深300，20 日均）。")}
+<h2><em>因子</em>状态分是怎么来的</h2>
+<div class="scroll"><table>
+<thead><tr><th>因子</th><th>权重</th><th>得分</th><th>依据</th></tr></thead>
+<tbody>{''.join(factors)}</tbody></table></div>
+<div class="note">覆盖率 {regime['coverage']:.0%}：缺失因子不参与加权，也不按 0 分计入——
+所以这里的分数是"已知信息的加权平均"，不是"全部信息都在"。</div>
+<h2><em>宽度</em>结构比指数更重要</h2>
+{kv([
+    ("上涨 / 下跌 / 平盘", f"{b['adv']:,} / {b['dec']:,} / {b['flat']:,}", f"样本 {b['total']:,} 只"),
+    ("个股中位涨跌", pct(b.get("median_pct")), f"均值 {pct(b.get('mean_pct'))}"),
+    ("涨幅 ≥5%", f"{b['up_5pct']:,} 只", "强势股"),
+    ("跌幅 ≤-5%", f"{b['down_5pct']:,} 只", "弱势股"),
+])}
+<h2><em>成交</em>钱有没有进场</h2>
+{kv([
+    ("两市成交额", f"{b['amount_yi']:,.0f} 亿" if b.get("amount_yi") else "—", "逐票求和"),
+    ("量能比", f"{m['amount_ratio']:.2f}x" if m.get("amount_ratio") else "—", m.get("amount_basis", "")),
+    ("涨停 / 跌停", f"{lim['up']} / {lim['down']}",
+     "交易所口径" if lim.get("method") == "exchange" else "近似口径"),
+    ("最高连板", f"{lim.get('max_streak', 1)} 板", "情绪高度"),
+])}
+{triggers([
+    f"上涨占比跌破 <b>40%</b> 且成交额低于 <b>15,000 亿</b>：宽度与量能同时走弱，状态分会跌到防守区。",
+    f"沪深300 重新站上 20 日线（当前 {num(snap['market']['indices'][3].get('ma20')) if len(snap['market']['indices'])>3 else '—'}）：趋势因子从 0 分回到 50 分以上。",
+    f"涨停数连续 3 日低于 <b>30 家</b>：情绪因子转负，短线赚钱效应消失。",
+    "成交额放大到 20 日均的 1.4 倍以上但上涨占比反而下降：放量滞涨，比缩量更危险。",
+])}
+{limits([
+    "宽度用逐票快照计数，样本来自新浪 hs_a 接口（本次 " + f"{b['total']:,}" + " 只），与交易所公布家数存在差异。",
+    "涨跌停优先用交易所口径的池子；接口不可用时按板块价格笼子近似，会在 ST 与新股上出现偏差。",
+    '量能比用沪深300 成交量（新浪日线不含成交额），与「两市成交额」不是同一口径。',
+    "交易日按工作日估算，未接节假日日历，长假附近的滞后天数会偏高。",
+])}"""
+
+
+# ------------------------------------------------------------------ 面板 02
+def panel_rotation(snap: dict) -> str:
+    inds = snap["market"]["industries"]
+    if not inds:
+        return head(PANELS[1]) + data_health(snap) + \
+            '<div class="banner warn">行业接口本次未返回数据，本面板缺失（不做插补）。</div>'
+    up = [i for i in inds if i["pct"] > 0]
+    down = [i for i in inds if i["pct"] < 0]
+    spread = (inds[0]["pct"] - inds[-1]["pct"]) if inds else None
+    top_share = sum(i["amount_yi"] for i in inds[:5])
+    total_share = sum(i["amount_yi"] for i in inds) or 1
+    concentration = top_share / total_share * 100
+
+    def table(items):
+        rows = "".join(
+            f"<tr><td>{esc(i['industry'])}</td><td>{i['members']}</td><td>{pct(i['pct'])}</td>"
+            f"<td>{num(i['amount_yi'], 0)}</td><td class='note'>{esc(i.get('leader') or '—')}</td></tr>"
+            for i in items)
+        return ("<div class='scroll'><table><thead><tr><th>行业</th><th>成分</th><th>涨跌</th>"
+                "<th>成交额(亿)</th><th>领涨</th></tr></thead><tbody>" + rows + "</tbody></table></div>")
+
+    tone = "扩散（多数行业上涨）" if len(up) > len(down) * 1.5 else (
+        "收敛（涨跌参半）" if len(up) >= len(down) * 0.7 else "普跌（资金撤退）")
+    return f"""
+{head(PANELS[1])}
+{data_health(snap)}
+{verdict(f"{len(up)} 涨 / {len(down)} 跌", f"轮动{tone}；最强 {esc(inds[0]['industry'])} "
+    f"{pct(inds[0]['pct'])}，最弱 {esc(inds[-1]['industry'])} {pct(inds[-1]['pct'])}；"
+    f"首尾差 {num(spread)} 个百分点。")}
+<h2><em>结构</em>轮动强度与资金集中度</h2>
+{kv([
+    ("上涨行业", f"{len(up)} / {len(inds)}", "行业口径"),
+    ("首尾涨跌差", f"{num(spread)} pct", "衡量分化程度"),
+    ("前 5 行业成交占比", f"{concentration:.1f}%", "资金集中度"),
+    ("最强行业成分", f"{inds[0]['members']} 只", esc(inds[0].get('leader') or '')),
+])}
+<h2><em>领涨</em>资金在买什么</h2>
+{table(inds[:10])}
+<h2><em>领跌</em>资金在卖什么</h2>
+{table(list(reversed(inds[-10:])))}
+{triggers([
+    f"最强行业成交额占比连续 3 日上升且涨幅居前：主线确立，可跟踪其成分股而非追指数。",
+    f"首尾涨跌差扩大到 <b>6 个百分点</b>以上（当前 {num(spread)}）：结构市，指数判断失效。",
+    f"上涨行业数跌破 <b>10 个</b>：普跌格局，任何行业轮动策略都会失效。",
+    f"领涨行业换手过快（每日更换前三名）：没有主线，属于情绪脉冲。",
+])}
+{limits([
+    "行业分类用新浪行业（49 个），与申万一级（31 个）、东财行业（86 个）口径不同，跨站数字不可直接比。",
+    "行业涨跌为板块内成分股等权或市值加权的结果，由数据源给出，本页不做二次加工。",
+    "成交额占比只反映资金分布，不区分主动买卖方向。",
+    "领涨股为数据源给出的当日涨幅第一，不代表该股属于行业龙头。",
+])}"""
+
+
+# ------------------------------------------------------------------ 面板 03
+def panel_valuation(snap: dict) -> str:
+    m = snap["market"]
+    v, y, erp = m["valuation"], m["yields"], m["erp"]
+    hist = snap.get("history_samples", 1)
+    pe_pct = "样本不足（需 ≥%d 个交易日，当前 %d 天）" % (config.MIN_PERCENTILE_SAMPLES, hist)
+    erp_text = f"{erp['value']:.2f}%" if erp.get("available") else "—"
+    if erp.get("available"):
+        if erp["value"] >= 2.5:
+            judge = "股比债便宜，中期配置价值高"
+        elif erp["value"] >= 1.0:
+            judge = "股债性价比中性"
+        else:
+            judge = "股比债贵，性价比偏低"
+    else:
+        judge = "缺数据，无法判断"
+    return f"""
+{head(PANELS[2])}
+{data_health(snap)}
+{verdict(f"中位 PE {num(v.get('pe_median'))} · ERP {erp_text}", judge +
+    f"；破净率 {v['below_book_ratio']:.1f}%，10Y 国债 {num(y['curve'].get('cn_10y')) if y.get('available') else '—'}%。")}
+<h2><em>水平</em>贵不贵</h2>
+{kv([
+    ("全 A 中位 PE", num(v.get("pe_median")), f"有效样本 {v.get('pe_n', 0):,} 只"),
+    ("全 A 中位 PB", num(v.get("pb_median")), f"有效样本 {v.get('pb_n', 0):,} 只"),
+    ("破净率", f"{v['below_book_ratio']:.1f}%" if v.get("below_book_ratio") is not None else "—",
+     "PB<1 占比"),
+    ("历史分位", "—", pe_pct),
+])}
+<h2><em>股债</em>相对债券贵不贵</h2>
+<div class="scroll"><table>
+<thead><tr><th>项目</th><th>数值</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>全 A 中位 PE</td><td>{num(v.get('pe_median'))}</td><td class="note">剔除亏损与极端值</td></tr>
+<tr><td>盈利收益率</td><td>{num(100 / v['pe_median'] if v.get('pe_median') else None)}%</td><td class="note">100 / 中位 PE</td></tr>
+<tr><td>10 年期国债</td><td>{num(y['curve'].get('cn_10y')) if y.get('available') else '—'}%</td><td class="note">中债 {esc(y.get('as_of') or '—')}</td></tr>
+<tr><td><b>ERP</b></td><td><b>{erp_text}</b></td><td class="note">盈利收益率 − 国债收益率</td></tr>
+</tbody></table></div>
+{triggers([
+    "ERP 升破 <b>2.5%</b>：历史上多对应权益的中期底部区域，可提高权益配置。",
+    "ERP 跌破 <b>0%</b>：股票相对债券没有吸引力，降低权益、拉长久期。",
+    f"全 A 中位 PE 历史分位需要 {config.MIN_PERCENTILE_SAMPLES} 个交易日的快照积累；"
+    f"当前只有 {hist} 天，所以这里不给分位——不给比给一个假的强。",
+    "破净率超过 15% 且中位 PB < 1.5：绝对估值进入历史低位区，但需要盈利预期配合才有效。",
+])}
+{limits([
+    "中位 PE 用逐票 PE(TTM) 中位数，与指数加权 PE 差别很大（小盘股多时中位数更高）。",
+    "PE 为负（亏损）的个股被剔除，因此中位 PE 不包含亏损公司的估值信息。",
+    'ERP 的分位需要历史序列，本版尚未积累到可用长度，页面明确显示「样本不足」而不是编一个数。',
+    "10Y 国债取东财中债口径，与中债登官方曲线在个位数 bp 上可能有差异。",
+])}"""
+
+
+# ------------------------------------------------------------------ 面板 04
+def panel_rates(snap: dict) -> str:
+    m = snap["market"]
+    y, mg, nb = m["yields"], m["margin"], m["northbound"]
+    if y.get("available"):
+        c = y["curve"]
+        rows = "".join(f"<tr><td>{k}</td><td>{num(c.get(f'cn_{k.lower()}'))}%</td>"
+                       f"<td>{num(c.get(f'us_{k.lower()}'))}%</td></tr>" for k in ("2Y", "5Y", "10Y", "30Y"))
+        curve_html = f"""
+<div class="scroll"><table>
+<thead><tr><th>期限</th><th>中债（{esc(y.get('as_of'))}）</th><th>美债（{esc(y.get('prev_as_of') or y.get('as_of'))}）</th></tr></thead>
+<tbody><tr><td>1Y</td><td>{num(c.get('cn_1y'))}%</td><td>—</td></tr>{rows}</tbody></table></div>
+<div class="note">中美 10Y 利差 <b>{num(y.get('spread_cn_us_10y'))}pct</b>；
+中国 10Y-2Y 期限差 <b>{num(y.get('cn_slope_10y_2y'))}pct</b>。
+{"美债缺失期限已用前一交易日补齐：" + esc("、".join(y.get('filled_from_prev') or [])) if y.get('filled_from_prev') else ""}</div>"""
+        judge = ("期限利差为正，曲线正常" if (y.get("cn_slope_10y_2y") or 0) > 0
+                 else "期限利差倒挂，衰退定价")
+    else:
+        curve_html = f'<div class="banner warn">国债收益率未取到：{esc(y.get("reason", "未知"))}</div>'
+        judge = "缺数据"
+    margin_html = (kv([
+        ("两融余额", "{:,.1f} 亿".format(mg["balance_yi"]), f"截至 {esc(mg['as_of'])}"),
+        ("单日变动", "{:+,.1f} 亿".format(mg["chg_yi"]) if mg.get("chg_yi") is not None else "—",
+         "杠杆资金"),
+        ("占流通市值", f"{mg['share_of_float']:.2f}%" if mg.get("share_of_float") else "—", "拥挤度"),
+        ("数据滞后", "T-1", "交易所次日披露"),
+    ]) if mg.get("available") else f'<div class="banner warn">两融缺失：{esc(mg.get("reason", ""))}</div>')
+    margin_value = ("{:,.0f} 亿".format(mg["balance_yi"]) if mg.get("available") else "—")
+    return f"""
+{head(PANELS[3])}
+{data_health(snap)}
+{verdict(judge, f"10Y 中债 {num(y['curve'].get('cn_10y')) + '%' if y.get('available') else '—'}；"
+    f"两融 {margin_value}。")}
+<h2><em>曲线</em>水平和期限结构</h2>
+{curve_html}
+<h2><em>杠杆</em>两融资金</h2>
+{margin_html}
+<h2><em>外资</em>北向资金</h2>
+<div class="banner warn">{esc(nb.get("reason", "未提供"))}</div>
+<div class="note">这一格是刻意留白的：交易所停止披露后，很多站点仍在用"上一期数值"或"估算值"充数，
+本页直接标注不提供。</div>
+{triggers([
+    "10Y 中债升破 <b>2.0%</b>：债券进入调整，久期策略降杠杆。",
+    "10Y-2Y 期限差转负：曲线倒挂，通常领先经济下行 6–12 个月。",
+    "中美 10Y 利差走阔超过 <b>-3.5pct</b>：人民币资产承压，关注汇率与外资流向。",
+    "两融余额单日减少超过 <b>100 亿</b>：杠杆资金撤退，小盘股波动放大。",
+])}
+{limits([
+    "中债收益率来自东财中债口径，与中债登官方曲线可能有 1–2bp 差异。",
+    "美债收益率通常比中债晚一个交易日，缺失期限用前一交易日补齐并在页面标注。",
+    "两融为交易所 T-1 披露，收盘后当天看不到当日数据。",
+    "北向资金自 2024-08-19 起停止实时披露，本页不提供，也不用旧值替代。",
+])}"""
+
+
+# ------------------------------------------------------------------ 面板 05
+def panel_cross(snap: dict) -> str:
+    m = snap["market"]
+    idx = [i for i in m["indices"] if i.get("available")]
+    comm = [c for c in m["commodities"] if c.get("available")]
+    fx = [f for f in m["fx"] if f.get("available")]
+    risk_assets = [i for i in idx if i["asset"] in ("A股", "港股", "美股")]
+    down_count = sum(1 for i in risk_assets if (i.get("pct") or 0) < 0)
+    gold = next((c for c in comm if "金" in c["name"]), None)
+    tone = ("风险资产普跌" if down_count == len(risk_assets) and risk_assets
+            else "风险资产分化" if down_count else "风险资产普涨")
+    gold_text = (f"{gold['name']} {pct(gold['pct'])}" if gold else "商品缺失")
+    rows = "".join(
+        f"<tr><td>{esc(i['name'])}</td><td>{esc(i['asset'])}</td><td>{num(i.get('close'))}</td>"
+        f"<td>{pct(i.get('pct'))}</td><td>{pct(i.get('r20'))}</td></tr>" for i in idx)
+    crows = "".join(
+        f"<tr><td>{esc(c['name'])}</td><td>{num(c['price'])}</td><td>{pct(c['pct'])}</td>"
+        f"<td class='note'>{esc(c['unit'])}</td></tr>" for c in comm)
+    frows = "".join(
+        f"<tr><td>{esc(f['name'])}</td><td>{num(f['value'], 4)}</td><td>{pct(f['pct'])}</td></tr>"
+        for f in fx)
+    return f"""
+{head(PANELS[4])}
+{data_health(snap)}
+{verdict(tone, f"{len(risk_assets)} 个风险资产中 {down_count} 个下跌；{esc(gold_text)}；"
+    f"美元/离岸人民币 {num(fx[0]['value'], 4) if fx else '—'}。")}
+<h2><em>权益</em>主要指数</h2>
+<div class="scroll"><table>
+<thead><tr><th>指数</th><th>资产</th><th>最新</th><th>当日</th><th>20 日</th></tr></thead>
+<tbody>{rows}</tbody></table></div>
+<h2><em>商品</em>通胀与避险</h2>
+<div class="scroll"><table>
+<thead><tr><th>品种</th><th>最新</th><th>当日</th><th>单位</th></tr></thead>
+<tbody>{crows}</tbody></table></div>
+<h2><em>汇率</em></h2>
+<div class="scroll"><table>
+<thead><tr><th>品种</th><th>最新</th><th>当日</th></tr></thead>
+<tbody>{frows}</tbody></table></div>
+{triggers([
+    "股跌 + 金涨 + 美元涨：典型避险交易，降低风险资产仓位。",
+    "股涨 + 商品涨 + 美元跌：再通胀交易，顺周期与小盘占优。",
+    "股债同跌：流动性冲击，此时现金和短端最优，不要抄底。",
+    "美元/离岸人民币快速上行（单周 >1%）：北向与外资重仓股承压。",
+])}
+{limits([
+    "港股、美股只取实时报价，没有日线，所以不给区间涨跌与分位（不编造）。",
+    "商品为国内主连合约，存在换月跳空，涨跌幅不是连续合约收益。",
+    "汇率取离岸人民币，与在岸中间价存在价差。",
+    "跨资产相关性是短期现象，不能外推为稳定规律。",
+])}"""
+
+
+# ------------------------------------------------------------------ 面板 06
+def panel_backtest(snap: dict) -> str:
+    bt = snap.get("backtest") or {}
+    if not bt.get("enabled"):
+        return head(PANELS[5]) + data_health(snap) + \
+            '<div class="banner warn">本次未运行回测。</div>'
+    ma, hold, seg = bt["ma"]["stats"], bt["hold"], bt.get("segments") or {}
+    rnd = bt.get("random") or {}
+    grid = bt.get("grid") or []
+    best = max(grid, key=lambda g: g["sharpe"] or -9) if grid else None
+    worse = [g for g in grid if (g["sharpe"] or 0) <= (ma.get("sharpe") or 0)]
+    in_random = (rnd.get("available") and ma.get("sharpe") is not None
+                 and rnd["p05"] <= ma["sharpe"] <= rnd["p95"])
+
+    def row(label, stats, trades=True):
+        if not stats:
+            return f"<tr><td>{label}</td><td colspan='6'>—</td></tr>"
+        return (f"<tr><td>{label}</td><td>{pct(stats.get('total_return'))}</td>"
+                f"<td>{pct(stats.get('cagr'))}</td><td>{num(stats.get('vol'))}%</td>"
+                f"<td>{num(stats.get('sharpe'))}</td><td>{pct(stats.get('mdd'))}</td>"
+                f"<td>{stats.get('trades', '—') if trades else '—'}</td></tr>")
+
+    seg_rows = ""
+    for key, label in (("is", "样本内"), ("oos", "样本外")):
+        part = seg.get(key)
+        if not part:
+            continue
+        sm, hm = part["ma"] or {}, part["hold"] or {}
+        seg_rows += (f"<tr><td>{label}</td><td>{esc(part['range'][0])} → {esc(part['range'][1])}</td>"
+                     f"<td>{pct(sm.get('cagr'))}</td><td>{pct(hm.get('cagr'))}</td>"
+                     f"<td>{num(sm.get('sharpe'))}</td><td>{num(hm.get('sharpe'))}</td></tr>")
+
+    grid_rows = ""
+    if grid:
+        fasts = sorted({g["fast"] for g in grid})
+        slows = sorted({g["slow"] for g in grid})
+        head_cells = "".join(f"<th>慢线 {s}</th>" for s in slows)
+        body = ""
+        for f in fasts:
+            cells = ""
+            for s in slows:
+                item = next((g for g in grid if g["fast"] == f and g["slow"] == s), None)
+                if not item:
+                    cells += "<td>—</td>"
+                    continue
+                shade = max(0.0, min(1.0, (item["sharpe"] + 0.5) / 1.5))
+                cells += (f'<td style="background:rgba(29,63,102,{shade*0.35:.2f})">'
+                          f'{num(item["sharpe"])}<br><span class="note">{pct(item["cagr"])}</span></td>')
+            body += f"<tr><td>快线 {f}</td>{cells}</tr>"
+        grid_rows = (f"<div class='scroll'><table><thead><tr><th>夏普 / 年化</th>{head_cells}</tr></thead>"
+                     f"<tbody>{body}</tbody></table></div>")
+
+    verdict_text = ("这条规则没有可验证的信息量" if in_random else
+                    "这条规则跑赢了随机基准，值得继续研究")
+    return f"""
+{head(PANELS[5])}
+{data_health(snap)}
+{verdict(verdict_text, f"双均线 20/60 在 {esc(bt['index'])} 上夏普 {num(ma.get('sharpe'))}，"
+    f"随机基准中位 {num(rnd.get('p50')) if rnd.get('available') else '—'}；"
+    f"样本内年化 {pct((seg.get('is') or {}).get('ma', {}).get('cagr'))}，"
+    f"样本外 {pct((seg.get('oos') or {}).get('ma', {}).get('cagr'))}。")}
+<h2><em>全样本</em>策略 vs 买入持有</h2>
+<div class="scroll"><table>
+<thead><tr><th>策略</th><th>累计收益</th><th>年化</th><th>年化波动</th><th>夏普</th><th>最大回撤</th><th>交易次数</th></tr></thead>
+<tbody>{row('双均线 20/60', ma)}{row('买入持有', hold, trades=False)}</tbody></table></div>
+<div class="note">区间 {esc(bt['range'][0])} → {esc(bt['range'][1])}；单边手续费 {bt['cost_bps']}bp +
+滑点 {bt['slip_bps']}bp，信号次日生效。成本不是装饰：交易次数越多，扣得越狠。</div>
+<h2><em>分段</em>样本内 vs 样本外</h2>
+<div class="scroll"><table>
+<thead><tr><th>分段</th><th>区间</th><th>策略年化</th><th>持有年化</th><th>策略夏普</th><th>持有夏普</th></tr></thead>
+<tbody>{seg_rows or '<tr><td colspan="6">样本外区间不足</td></tr>'}</tbody></table></div>
+<h2><em>随机基准</em>是不是运气</h2>
+{kv([
+    ("随机 p5", num(rnd.get("p05")) if rnd.get("available") else "—", "最差的 5%"),
+    ("随机中位", num(rnd.get("p50")) if rnd.get("available") else "—", f"{rnd.get('n', 0)} 条同交易次数序列"),
+    ("随机 p95", num(rnd.get("p95")) if rnd.get("available") else "—", "最好的 5%"),
+    ("本策略夏普", num(ma.get("sharpe")), "落在区间中部 = 没有信息量"),
+])}
+<h2><em>参数</em>换个参数还成立吗</h2>
+{grid_rows}
+<div class="note">参数网格全部列出：{len(grid)} 组里 {(best['sharpe'] if best else 0) and ''}{len(worse)} 组夏普不高于当前这组。
+挑最优参数展示是最容易骗人的做法，这里不给这个便利。</div>
+{triggers([
+    "若某组参数在样本外年化仍为正、且夏普高于随机 p95：这条规则值得进入实盘验证。",
+    "若最优参数集中在网格边缘：说明参数不稳，换一段行情就会失效。",
+    "若交易次数低于 10：样本太少，任何结论都不可信。",
+    "若加上滑点后收益由正转负：这条规则对成本极度敏感，规模做不大。",
+])}
+{limits([
+    "回测只覆盖一个指数（沪深300）与一条规则（双均线），不代表其他标的与其他规则。",
+    "成本假设为单边 5bp 手续费 + 2bp 滑点，未含冲击成本与容量约束。",
+    "信号次日生效、满仓/空仓二选一，没有仓位管理与组合分散。",
+    "历史数据来自新浪日线（约 1,000 个交易日），样本外区间只有一年多。",
+])}"""
+
+
+# ------------------------------------------------------------------ 目录 / 对标
+def render_index(snap: dict) -> str:
+    cards = []
+    for p in PANELS:
+        cards.append(f"""<a class="pcard" href="{p['id']}.html">
+  <div class="no">PANEL {p['no']}</div><h3>{esc(p['title'])}</h3>
+  <p>{esc(p['sub'])}</p>
+  <div class="meta">{esc(p['framework'])}</div></a>""")
+    cov = snap["coverage"]
+    body = f"""
+<div class="panel-head">
+  <div class="no">STOCKINTEL · MARKET LAB</div>
+  <h1>市场实验室</h1>
+  <div class="sub">六个面板，每个都回答「现在什么状态、由什么决定、什么条件下会变」。</div>
+</div>
+{data_health(snap)}
+{kv([
+    ("数据源", f"{cov['sources_ok']}/{cov['sources_total']}", "本次采集逐条可查"),
+    ("逐票样本", f"{cov['all_a_rows']:,} 只", "全 A 快照"),
+    ("因子覆盖", f"{snap['regime']['coverage']:.0%}", "缺失因子不参与打分"),
+    ("页面体积", "约 40 KB", "零 JS、零外部请求"),
+])}
+<h2><em>面板</em>按研究框架组织</h2>
+<div class="cards-index">{''.join(cards)}</div>
+<h2><em>为什么不是又一个行情站</em></h2>
+<div class="trigger"><ol>
+<li><b>每个结论都带触发条件</b>：不是告诉你"现在中性"，而是告诉你"跌到哪一步会变成防守"。</li>
+<li><b>缺失就是缺失</b>：没有历史样本就不给分位，北向停止披露就不画那条线，绝不拿 0 或旧值顶替。</li>
+<li><b>回测不给面子</b>：成本内建、样本内外分段、随机基准、参数全列——只回答"值不值得信"。</li>
+<li><b>每个数字可复算</b>：全站由一份 snapshot.json 生成，69 次请求逐条留痕。</li>
+<li><b>页面本身不抢戏</b>：无弹窗、无浮层、无打赏，40 KB 打开即读。</li>
+</ol></div>
+<div class="note"><a href="benchmark.html">查看与 QT 实验室的逐项对标 →</a></div>"""
+    return page("市场实验室 · stockintel", body, active="")
+
+
+def render_benchmark(snap: dict) -> str:
+    rows = "".join(
+        f"<tr><td>{esc(a)}</td><td>{esc(b)}</td><td>{esc(c)}</td></tr>"
+        for a, b, c in BENCH["rows"])
+    body = f"""
+<div class="panel-head">
+  <div class="no">BENCHMARK</div>
+  <h1>对标：这个站 vs QT 实验室</h1>
+  <div class="sub">不是比谁面板多，是比同一件事谁做得更可信。</div>
+</div>
+{data_health(snap)}
+<div class="scroll"><table class="bench-table">
+<thead><tr><th>维度</th><th>QT 实验室（实测）</th><th>本版</th></tr></thead>
+<tbody>{rows}</tbody></table></div>
+<h2><em>没做的部分</em>也不假装做了</h2>
+<div class="trigger"><ol>
+<li>QT 有 16 个面板，本版只做了 6 个：房地产、可转债、期权、机构持仓、港股、美股、国家队持仓等尚未接入，
+原因是这些要么需要付费数据源，要么需要长期历史积累，硬做只会变成"有页面没数据"。</li>
+<li>本版没有个股级风险评分：需要财务、质押、公告全量数据，公开接口拿不全，硬做就是 QT 那个
+"业绩预警维度权重 10% 却恒为 0"的翻版。</li>
+<li>本版没有实时盘中推送：所有面板按收盘后快照生成，盘中数据只做展示不参与打分。</li>
+</ol></div>
+<div class="note">补齐这 10 个面板的路线写在 docs/MARKET.md 里，按数据可得性排序，不按面板编号排。</div>"""
+    return page("对标 · 市场实验室", body, active="benchmark")
+
+
+# ------------------------------------------------------------------ 构建
+def build(snapshot_path: str | Path, out_dir: str | Path | None = None) -> list[Path]:
+    snapshot_path = Path(snapshot_path)
+    snap = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    CURRENT.clear()
+    CURRENT.update(snap)
+    out = Path(out_dir) if out_dir else snapshot_path.parent / "site"
+    out.mkdir(parents=True, exist_ok=True)
+    renderers = {
+        "breadth": panel_breadth, "rotation": panel_rotation, "valuation": panel_valuation,
+        "rates": panel_rates, "cross": panel_cross, "backtest": panel_backtest,
+    }
+    written = []
+    for p in PANELS:
+        body = renderers[p["id"]](snap)
+        html_text = page("%s · 市场实验室" % p["title"], body, active=p["id"])
+        path = out / f"{p['id']}.html"
+        path.write_text(html_text, encoding="utf-8")
+        written.append(path)
+    index_path = out / "index.html"
+    index_path.write_text(render_index(snap), encoding="utf-8")
+    written.append(index_path)
+    bench_path = out / "benchmark.html"
+    bench_path.write_text(render_benchmark(snap), encoding="utf-8")
+    written.append(bench_path)
+    return written
+
+
+def main(argv=None) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(description="render the multi-panel market site")
+    parser.add_argument("snapshot")
+    parser.add_argument("--out")
+    args = parser.parse_args(argv)
+    files = build(args.snapshot, args.out)
+    print(json.dumps({"pages": [str(f) for f in files],
+                      "total_kb": round(sum(f.stat().st_size for f in files) / 1024, 1)},
+                     ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

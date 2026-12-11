@@ -5,3 +5,13 @@ data/
 config.yaml
 .env
 *.log
+
+# market: 采集缓存与站点产物（可用 market.collect / build_site 重新生成）
+data/raw/
+data/site/
+data/market_*.json
+data/market_*.html
+data/market_*.md
+data/market_history.jsonl
+market/web/node_modules/
+market/shots/

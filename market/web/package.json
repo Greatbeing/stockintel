@@ -1,0 +1,9 @@
+{
+  "name": "stockintel-market-web",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Vela chart assets for stockintel market dashboard",
+  "dependencies": {
+    "@luxalgo/vela": "^0.11.2"
+  }
+}

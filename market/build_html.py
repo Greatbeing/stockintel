@@ -1,0 +1,641 @@
+# -*- coding: utf-8 -*-
+"""把 snapshot JSON 渲染成一个自包含 HTML(零外部请求、零 JS 依赖)。
+
+为什么不用前端框架
+- 页面要能在断网、脚本被拦、甚至邮件附件里正常阅读;所有数字在生成时就写进 HTML。
+- 体积可控:整页 < 120 KB,gzip 后 < 30 KB,首屏不需要等任何接口。
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+from datetime import datetime
+from pathlib import Path
+
+from . import config
+
+CSS = """
+:root{
+  --bg:#f6f4ef; --card:#fff; --ink:#141a22; --sub:#5b6675; --line:#e2ddd2;
+  --up:#b3261e; --down:#126b4a; --flat:#7a7f88;
+  --ok:#1f7a45; --warn:#a86400; --bad:#a3271d;
+  --accent:#1d3f66; --bar:#e8e3d8;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#0f1319; --card:#161c24; --ink:#e8ecf1; --sub:#9aa5b1; --line:#26303c;
+    --up:#ff6b5e; --down:#4fd1a1; --flat:#8b94a0;
+    --ok:#4fd18a; --warn:#e0a44a; --bad:#ff7a6b;
+    --accent:#9fc4ef; --bar:#222c38;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:15px/1.65 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:0 20px 64px}
+header{padding:26px 0 14px;border-bottom:1px solid var(--line);margin-bottom:18px}
+.brand{font-size:26px;font-weight:700;letter-spacing:.5px}
+.brand span{color:var(--sub);font-weight:400;font-size:18px;margin:0 6px}
+.meta{color:var(--sub);font-size:13px;margin-top:6px;display:flex;gap:14px;flex-wrap:wrap}
+.meta b{color:var(--ink);font-weight:600}
+.banner{margin:16px 0;padding:10px 14px;border-radius:8px;font-size:13.5px;
+  border:1px solid var(--line);background:var(--card)}
+.banner.ok{border-left:4px solid var(--ok)}
+.banner.warn{border-left:4px solid var(--warn)}
+.banner.bad{border-left:4px solid var(--bad)}
+h2{font-size:15px;letter-spacing:2px;color:var(--sub);font-weight:600;
+  margin:34px 0 12px;text-transform:uppercase}
+h2 em{font-style:normal;color:var(--accent);margin-right:8px}
+.grid{display:grid;gap:12px}
+.g4{grid-template-columns:repeat(4,1fr)}
+.g3{grid-template-columns:repeat(3,1fr)}
+.g2{grid-template-columns:repeat(2,1fr)}
+@media(max-width:900px){.g4,.g3,.g2{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:560px){.g4,.g3,.g2{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card .k{font-size:12.5px;color:var(--sub);letter-spacing:.5px}
+.card .v{font-size:26px;font-weight:700;margin:4px 0 2px;font-variant-numeric:tabular-nums}
+.card .s{font-size:12.5px;color:var(--sub)}
+.up{color:var(--up)} .down{color:var(--down)} .flat{color:var(--flat)}
+.hero{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px 22px}
+.hero .score{font-size:56px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+.hero .label{font-size:22px;font-weight:700;margin-left:12px}
+.hero .hint{color:var(--sub);margin-top:6px}
+.factors{margin-top:16px;display:grid;gap:8px}
+.factor{display:grid;grid-template-columns:120px 1fr 60px;gap:10px;align-items:center;font-size:13.5px}
+.factor .track{height:8px;background:var(--bar);border-radius:4px;overflow:hidden}
+.factor .fill{height:100%;border-radius:4px;background:var(--accent)}
+.factor.miss .fill{background:transparent;border:1px dashed var(--warn)}
+.factor .num{text-align:right;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
+th,td{padding:7px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+thead th{color:var(--sub);font-weight:600;font-size:12.5px}
+tbody tr:hover{background:rgba(127,127,127,.06)}
+.scroll{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px}
+.badge{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11.5px;
+  border:1px solid var(--line);color:var(--sub)}
+.badge.ok{color:var(--ok);border-color:var(--ok)}
+.badge.warn{color:var(--warn);border-color:var(--warn)}
+.badge.bad{color:var(--bad);border-color:var(--bad)}
+.note{color:var(--sub);font-size:12.5px;margin-top:8px}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:820px){.split{grid-template-columns:1fr}}
+ul.tight{margin:6px 0 0;padding-left:18px;color:var(--sub);font-size:13px}
+ul.tight li{margin:3px 0}
+.spark{display:block}
+footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--line);
+  color:var(--sub);font-size:12.5px}
+code{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;background:rgba(127,127,127,.12);
+  padding:1px 5px;border-radius:4px}
+"""
+
+
+# ------------------------------------------------------------------ 小工具
+def esc(text) -> str:
+    return html.escape(str(text if text is not None else ""))
+
+
+def pct(value, digits: int = 2, sign: bool = True) -> str:
+    if value is None:
+        return "—"
+    cls = "up" if value > 0 else ("down" if value < 0 else "flat")
+    text = ("%+.*f%%" if sign else "%.*f%%") % (digits, value)
+    return f'<span class="{cls}">{text}</span>'
+
+
+def num(value, digits: int = 2, unit: str = "") -> str:
+    if value is None:
+        return "—"
+    return f"{value:,.{digits}f}{unit}"
+
+
+def sparkline(values: list[float], width: int = 120, height: int = 26) -> str:
+    if not values or len(values) < 2:
+        return ""
+    lo, hi = min(values), max(values)
+    span = (hi - lo) or 1
+    step = width / (len(values) - 1)
+    points = " ".join(
+        f"{i * step:.1f},{height - (v - lo) / span * (height - 4) - 2:.1f}"
+        for i, v in enumerate(values))
+    color = "var(--up)" if values[-1] >= values[0] else "var(--down)"
+    return (f'<svg class="spark" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
+            f'role="img" aria-label="近 60 日走势"><polyline points="{points}" fill="none" '
+            f'stroke="{color}" stroke-width="1.4"/></svg>')
+
+
+def card(title: str, value: str, sub: str = "") -> str:
+    return (f'<div class="card"><div class="k">{esc(title)}</div>'
+            f'<div class="v">{value}</div><div class="s">{sub}</div></div>')
+
+
+# ------------------------------------------------------------------ 各区块
+FACTOR_LABELS = {
+    "breadth": "宽度",
+    "volume": "量能",
+    "trend": "趋势",
+    "valuation": "估值",
+    "sentiment": "情绪",
+}
+
+
+def render_header(snap: dict) -> str:
+    cov = snap["coverage"]
+    ok = cov["sources_ok"] == cov["sources_total"] and not snap["warnings"]
+    cls = "ok" if ok else ("warn" if cov["sources_ok"] >= cov["sources_total"] * 0.7 else "bad")
+    if ok:
+        text = ("全部 <b>%d</b> 个数据源在本次采集中返回成功；逐票样本 <b>%s</b> 只。"
+                % (cov["sources_total"], f"{cov['all_a_rows']:,}"))
+    else:
+        text = ("数据源 <b>%d/%d</b> 成功；以下指标可能缺失：<br>%s"
+                % (cov["sources_ok"], cov["sources_total"],
+                   "<br>".join(esc(w) for w in snap["warnings"]) or "无"))
+    return f"""
+<header>
+  <div class="brand">stockintel<span>·</span>市场全景</div>
+  <div class="meta">
+    <span>数据日 <b>{esc(snap['trade_date'])}</b></span>
+    <span>生成 <b>{esc(snap['generated_at'])}</b></span>
+    <span>状态 <b>{esc(snap['session'])}</b></span>
+    <span>采集耗时 <b>{snap['elapsed_s']}s</b></span>
+    <span>逐票样本 <b>{cov['all_a_rows']:,}</b> 只</span>
+    <span>schema <code>{esc(snap['schema'])}</code></span>
+  </div>
+</header>
+<div class="banner {cls}">{text}</div>"""
+
+
+def render_hero(snap: dict) -> str:
+    regime = snap["regime"]
+    label = regime["label"]
+    score = regime["score"]
+    rows = []
+    for name, factor in regime["factors"].items():
+        flabel = FACTOR_LABELS.get(name, name)
+        weight = factor.get("weight", 0)
+        if factor.get("available"):
+            value = factor.get("score") or 0
+            rows.append(
+                f'<div class="factor"><div>{esc(flabel)} <span class="badge">{weight:.0%}</span></div>'
+                f'<div class="track"><div class="fill" style="width:{value:.0f}%"></div></div>'
+                f'<div class="num">{value:.0f}</div></div>'
+                f'<div class="note" style="grid-column:1/-1;margin:-4px 0 6px">'
+                f'{esc(factor.get("detail", ""))}</div>')
+        else:
+            rows.append(
+                f'<div class="factor miss"><div>{esc(flabel)} <span class="badge warn">未参与</span></div>'
+                f'<div class="track"><div class="fill" style="width:0%"></div></div>'
+                f'<div class="num">—</div></div>'
+                f'<div class="note" style="grid-column:1/-1;margin:-4px 0 6px">'
+                f'{esc(factor.get("reason", "缺失"))} · {esc(factor.get("detail", ""))}</div>')
+    score_text = f"{score:.1f}" if score is not None else "—"
+    return f"""
+<h2><em>01</em>市场状态</h2>
+<div class="hero">
+  <div><span class="score">{score_text}</span><span class="label">{esc(label['name'])}</span>
+       <span class="hint">{esc(label.get('hint', ''))}</span></div>
+  <div class="note">因子覆盖率 <b>{regime['coverage']:.0%}</b>（{len(regime['used'])}/{len(regime['factors'])} 个因子可用）。
+    {esc(regime['note'])}</div>
+  <div class="factors">{''.join(rows)}</div>
+</div>"""
+
+
+def render_kpis(snap: dict) -> str:
+    m = snap["market"]
+    b, v, lim = m["breadth"], m["valuation"], m["limit"]
+    cards = [
+        card("上涨家数占比", f"{b['adv_ratio']:.1f}%" if b.get("adv_ratio") is not None else "—",
+             f"上涨 {b['adv']:,} / 下跌 {b['dec']:,} / 平盘 {b['flat']:,}"),
+        card("个股中位涨跌", pct(b.get("median_pct")), f"均值 {pct(b.get('mean_pct'))}"),
+        card("两市成交额", f"{b['amount_yi']:,.0f} 亿" if b.get("amount_yi") else "—",
+             f"沪深300 量能 {m['amount_ratio']:.2f}x（20 日均）" if m.get("amount_ratio") else esc(m.get("amount_basis", ""))),
+        card("涨停 / 跌停", f"{lim['up']} / {lim['down']}",
+             ("交易所口径" if lim.get("method") == "exchange" else "按涨跌幅阈值近似")
+             + f" · 最高 {lim.get('max_streak', 1)} 连板"),
+        card("全 A 中位 PE", num(v.get("pe_median")), f"有效样本 {v.get('pe_n', 0):,} 只（剔除亏损与极端值）"),
+        card("全 A 中位 PB", num(v.get("pb_median")), f"有效样本 {v.get('pb_n', 0):,} 只"),
+        card("破净率", f"{v['below_book_ratio']:.1f}%" if v.get("below_book_ratio") is not None else "—",
+             "PB &lt; 1 的个股占比"),
+        card("股债性价比 ERP", f"{m['erp']['value']:.2f}%" if m["erp"].get("available") else "—",
+             "100 / 中位PE − 10Y 国债" if m["erp"].get("available") else esc(m["erp"].get("reason", ""))),
+    ]
+    return f'<h2><em>02</em>核心指标</h2><div class="grid g4">{"".join(cards)}</div>'
+
+
+def render_indices(snap: dict) -> str:
+    rows = []
+    for item in snap["market"]["indices"]:
+        if not item.get("available"):
+            rows.append(f"<tr><td>{esc(item['name'])}</td><td colspan='7' class='note'>"
+                        f"未取到数据（{esc(item['asset'])}）</td></tr>")
+            continue
+        perc = item.get("percentile") or {}
+        perc_text = (f"{perc['value']:.1f}% <span class='badge'>n={perc['n']}</span>"
+                     if perc.get("available") else
+                     f"<span class='note'>样本不足 n={perc.get('n', 0)}</span>")
+        rows.append(
+            f"<tr><td>{esc(item['name'])}</td>"
+            f"<td>{num(item.get('close'))}</td>"
+            f"<td>{pct(item.get('pct'))}</td>"
+            f"<td>{pct(item.get('r5'))}</td>"
+            f"<td>{pct(item.get('r20'))}</td>"
+            f"<td>{pct(item.get('r60'))}</td>"
+            f"<td>{perc_text}</td>"
+            f"<td>{sparkline(item.get('spark') or [])}</td></tr>")
+    return f"""
+<h2><em>03</em>跨市场指数</h2>
+<div class="scroll"><table>
+<thead><tr><th>指数</th><th>收盘</th><th>当日</th><th>5 日</th><th>20 日</th><th>60 日</th>
+<th>收盘分位（样本内）</th><th>近 60 日</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table></div>
+<div class="note">分位为当前收盘价在自身可得历史中的百分位；样本数 n 即实际使用的交易日数量，
+不足 {config.MIN_PERCENTILE_SAMPLES} 个交易日时不给分位。港股/美股仅取实时报价，无日线，故不显示区间涨跌与分位。</div>"""
+
+
+def render_breadth(snap: dict) -> str:
+    b = snap["market"]["breadth"]
+    total = max(b["total"], 1)
+    adv_w = b["adv"] / total * 100
+    flat_w = b["flat"] / total * 100
+    dec_w = b["dec"] / total * 100
+    return f"""
+<h2><em>04</em>市场宽度</h2>
+<div class="card">
+  <div style="display:flex;height:14px;border-radius:7px;overflow:hidden">
+    <div style="width:{adv_w:.1f}%;background:var(--up)"></div>
+    <div style="width:{flat_w:.1f}%;background:var(--bar)"></div>
+    <div style="width:{dec_w:.1f}%;background:var(--down)"></div>
+  </div>
+  <div class="note">上涨 {b['adv']:,}（{adv_w:.1f}%）· 平盘 {b['flat']:,}（{flat_w:.1f}%）·
+    下跌 {b['dec']:,}（{dec_w:.1f}%）· 样本 {b['total']:,} 只</div>
+  <div class="grid g4" style="margin-top:12px">
+    {card("涨幅 ≥5%", f"{b['up_5pct']:,} 只", "强势股数量")}
+    {card("跌幅 ≤-5%", f"{b['down_5pct']:,} 只", "弱势股数量")}
+    {card("中位涨跌", pct(b.get('median_pct')), "比均值更抗极端值")}
+    {card("停牌/无报价", f"{b['suspended']:,} 只", "接口未返回有效价格")}
+  </div>
+</div>"""
+
+
+def render_industries(snap: dict) -> str:
+    inds = snap["market"]["industries"]
+    if not inds:
+        return ('<h2><em>05</em>行业轮动</h2><div class="banner warn">行业板块接口本次未返回数据，'
+                '本节缺失（不做插补）。</div>')
+
+    def table(items):
+        rows = "".join(
+            f"<tr><td>{esc(i['industry'])}</td><td>{i['members']}</td>"
+            f"<td>{pct(i['pct'])}</td><td>{num(i['amount_yi'], 0)}</td>"
+            f"<td class='note'>{esc(i.get('leader') or '—')}</td></tr>"
+            for i in items)
+        return (f"<div class='scroll'><table><thead><tr><th>行业</th><th>成分</th>"
+                f"<th>涨跌</th><th>成交额(亿)</th><th>领涨</th></tr></thead><tbody>{rows}</tbody></table></div>")
+
+    return f"""
+<h2><em>05</em>行业轮动（新浪行业分类，共 {len(inds)} 个）</h2>
+<div class="split">
+  <div><div class="note">领涨 8 个</div>{table(inds[:8])}</div>
+  <div><div class="note">领跌 8 个</div>{table(list(reversed(inds[-8:])))}</div>
+</div>"""
+
+
+def render_cross_asset(snap: dict) -> str:
+    m = snap["market"]
+    rows = []
+    for item in m["commodities"]:
+        rows.append(f"<tr><td>{esc(item['name'])}</td><td>{num(item['price'])}</td>"
+                    f"<td>{pct(item['pct'])}</td><td class='note'>{esc(item['unit'])}</td></tr>")
+    for item in m["fx"]:
+        rows.append(f"<tr><td>{esc(item['name'])}</td><td>{num(item['value'], 4)}</td>"
+                    f"<td>{pct(item['pct'])}</td><td class='note'>{esc(item['unit'])}</td></tr>")
+    missing = [c["name"] for c in m["commodities"] if not c.get("available")]
+    note = f"<div class='note'>未取到：{esc('、'.join(missing))}</div>" if missing else ""
+    return f"""
+<h2><em>06</em>商品与汇率</h2>
+<div class="scroll"><table>
+<thead><tr><th>品种</th><th>最新</th><th>涨跌</th><th>单位</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table></div>{note}"""
+
+
+def render_rates(snap: dict) -> str:
+    m = snap["market"]
+    y = m["yields"]
+    if not y.get("available"):
+        rate_html = (f"<div class='banner warn'>国债收益率未取到：{esc(y.get('reason', '未知'))}</div>")
+    else:
+        curve = y["curve"]
+        cells = "".join(
+            f"<td>{num(curve.get(k))}{'%' if curve.get(k) is not None else ''}</td>"
+            for k in ("cn_1y", "cn_2y", "cn_5y", "cn_10y", "cn_30y"))
+        us_cells = "".join(
+            f"<td>{num(curve.get(k))}{'%' if curve.get(k) is not None else ''}</td>"
+            for k in ("us_2y", "us_5y", "us_10y", "us_30y"))
+        filled = y.get("filled_from_prev") or []
+        note = (f"<div class='note'>美债收益率缺失的期限已用前一交易日（{esc(y.get('prev_as_of'))}）补齐："
+                f"{esc('、'.join(filled))}</div>" if filled else "")
+        rate_html = f"""
+<div class="scroll"><table>
+<thead><tr><th>中债（{esc(y.get('as_of'))}）</th><th>1Y</th><th>2Y</th><th>5Y</th><th>10Y</th><th>30Y</th></tr></thead>
+<tbody><tr><td>收益率</td>{cells}</tr></tbody></table></div>
+<div class="scroll" style="margin-top:10px"><table>
+<thead><tr><th>美债（{esc(y.get('prev_as_of') or y.get('as_of'))}）</th><th>2Y</th><th>5Y</th><th>10Y</th><th>30Y</th></tr></thead>
+<tbody><tr><td>收益率</td>{us_cells}</tr></tbody></table></div>{note}
+<div class="note">中美 10Y 利差 <b>{num(y.get('spread_cn_us_10y'))}pct</b>；
+  中国 10Y-2Y 期限差 <b>{num(y.get('cn_slope_10y_2y'))}pct</b>。</div>"""
+
+    mg = m["margin"]
+    if mg.get("available"):
+        balance_text = "{:,.1f} 亿".format(mg["balance_yi"]) if mg.get("balance_yi") is not None else "—"
+        chg_text = ("{:+,.1f} 亿".format(mg["chg_yi"])) if mg.get("chg_yi") is not None else "—"
+        share_text = ("%.2f%%" % mg["share_of_float"]) if mg.get("share_of_float") else "—"
+        margin_html = (
+            "<div class='grid g3'>"
+            + card("两融余额", balance_text, "截至 " + esc(mg["as_of"]))
+            + card("较前值", chg_text, "单日变动")
+            + card("占流通市值", share_text, "两融余额 / 流通市值")
+            + "</div>")
+    else:
+        margin_html = f"<div class='banner warn'>两融数据缺失：{esc(mg.get('reason', '未知'))}</div>"
+
+    nb = m["northbound"]
+    north_html = (f"<div class='banner warn'>北向资金：{esc(nb.get('reason', ''))}</div>")
+
+    return f"""
+<h2><em>07</em>利率与资金</h2>
+{rate_html}
+<div style="margin-top:14px">{margin_html}</div>
+<div style="margin-top:14px">{north_html}</div>"""
+
+
+def render_backtest(snap: dict) -> str:
+    bt = snap.get("backtest") or {}
+    if not bt.get("enabled"):
+        return ('<h2><em>08</em>策略回测</h2><div class="banner warn">本次未运行回测。</div>')
+    ma, hold, seg = bt["ma"]["stats"], bt["hold"], bt["segments"]
+    rnd = bt.get("random") or {}
+
+    def row(label, stats):
+        if not stats:
+            return f"<tr><td>{esc(label)}</td><td colspan='6'>—</td></tr>"
+        return (f"<tr><td>{esc(label)}</td><td>{pct(stats.get('total_return'))}</td>"
+                f"<td>{pct(stats.get('cagr'))}</td><td>{num(stats.get('vol'))}%</td>"
+                f"<td>{num(stats.get('sharpe'))}</td><td>{pct(stats.get('mdd'))}</td>"
+                f"<td>{stats.get('trades', '—')}</td></tr>")
+
+    seg_rows = ""
+    if seg:
+        seg_rows = (f"<div class='scroll' style='margin-top:12px'><table>"
+                    f"<thead><tr><th>分段</th><th>区间</th><th>策略年化</th><th>买入持有年化</th>"
+                    f"<th>策略夏普</th><th>持有夏普</th><th>策略回撤</th></tr></thead><tbody>")
+        for name, label in (("is", "样本内"), ("oos", "样本外")):
+            part = seg.get(name)
+            if not part:
+                continue
+            sm, hm = part["ma"] or {}, part["hold"] or {}
+            seg_rows += (f"<tr><td>{label}</td><td>{esc(part['range'][0])} → {esc(part['range'][1])}</td>"
+                         f"<td>{pct(sm.get('cagr'))}</td><td>{pct(hm.get('cagr'))}</td>"
+                         f"<td>{num(sm.get('sharpe'))}</td><td>{num(hm.get('sharpe'))}</td>"
+                         f"<td>{pct(sm.get('mdd'))}</td></tr>")
+        seg_rows += "</tbody></table></div>"
+
+    grid_rows = ""
+    if bt.get("grid"):
+        fasts = sorted({g["fast"] for g in bt["grid"]})
+        slows = sorted({g["slow"] for g in bt["grid"]})
+        head = "".join(f"<th>慢线 {s}</th>" for s in slows)
+        body = ""
+        for f in fasts:
+            cells = ""
+            for s in slows:
+                item = next((g for g in bt["grid"] if g["fast"] == f and g["slow"] == s), None)
+                if not item:
+                    cells += "<td>—</td>"
+                else:
+                    shade = max(0.0, min(1.0, (item["sharpe"] + 0.5) / 1.5))
+                    cells += (f'<td style="background:rgba(29,63,102,{shade*0.35:.2f})">'
+                              f'{num(item["sharpe"])}<br><span class="note">{pct(item["cagr"])}</span></td>')
+            body += f"<tr><td>快线 {f}</td>{cells}</tr>"
+        grid_rows = (f"<div class='scroll' style='margin-top:12px'><table><thead><tr><th>参数网格（夏普 / 年化）</th>"
+                     f"{head}</tr></thead><tbody>{body}</tbody></table></div>")
+
+    rnd_text = "随机基准未生成。"
+    if rnd.get("available"):
+        rnd_text = (f"同交易次数（{ma.get('trades')} 次）的 {rnd['n']} 条随机择时，夏普分布 "
+                    f"p5 {rnd['p05']} / 中位 {rnd['p50']} / p95 {rnd['p95']}；"
+                    f"本策略夏普 <b>{ma.get('sharpe')}</b>。"
+                    + ("落在随机分布中部，说明这条择时规则本身几乎没有信息量。"
+                       if ma.get("sharpe") is not None and rnd["p05"] <= ma["sharpe"] <= rnd["p95"]
+                       else "落在随机分布尾部，才值得继续研究。"))
+
+    return f"""
+<h2><em>08</em>策略回测（{esc(bt['index'])}，成本内建）</h2>
+<div class="scroll"><table>
+<thead><tr><th>策略</th><th>累计收益</th><th>年化</th><th>年化波动</th><th>夏普</th><th>最大回撤</th><th>交易次数</th></tr></thead>
+<tbody>
+{row('双均线 20/60 择时', ma)}
+{row('买入持有', hold)}
+</tbody></table></div>
+<div class="note">区间 {esc(bt['range'][0])} → {esc(bt['range'][1])}；单边手续费 {bt['cost_bps']}bp +
+滑点 {bt['slip_bps']}bp，信号次日生效；样本内截止 {esc(bt['is_end'])}。</div>
+{seg_rows}
+<div class="note">{rnd_text}</div>
+{grid_rows}
+<div class="note">参数网格全部列出，不挑最优参数展示；样本外与样本内分开报告，避免"全样本最优"的假象。</div>"""
+
+
+def render_sources(snap: dict) -> str:
+    rows = []
+    ok_count = 0
+    for s in snap["sources"]:
+        badge = "ok" if s.get("ok") else "bad"
+        ok_count += 1 if s.get("ok") else 0
+        rows.append(
+            f"<tr><td>{esc(s.get('name'))}</td>"
+            f"<td><span class='badge {badge}'>{'成功' if s.get('ok') else '失败'}</span></td>"
+            f"<td>{s.get('http') or '—'}</td>"
+            f"<td>{s.get('bytes', 0):,}</td>"
+            f"<td>{s.get('ms', 0)}</td>"
+            f"<td>{s.get('rows') if s.get('rows') is not None else '—'}</td>"
+            f"<td class='note'>{esc((s.get('error') or '')[:80])}</td></tr>")
+    return f"""
+<h2><em>09</em>数据血缘（本次采集逐条记录）</h2>
+<div class="scroll"><table>
+<thead><tr><th>接口</th><th>结果</th><th>HTTP</th><th>字节</th><th>耗时(ms)</th><th>行数</th><th>错误</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table></div>
+<div class="note">共 {len(snap['sources'])} 次请求，成功 {ok_count} 次。
+每个数字都能对应到这张表里的一行，没有来路不明的数据。</div>"""
+
+
+def render_method(snap: dict) -> str:
+    m = snap["market"]
+    return f"""
+<h2><em>10</em>方法与口径</h2>
+<div class="split">
+  <div class="card">
+    <b>计算口径</b>
+    <ul class="tight">
+      <li>宽度：逐票涨跌幅 &gt; 0 / = 0 / &lt; 0 计数，样本为接口返回的全部 A 股（本次 {m['breadth']['total']:,} 只）。</li>
+      <li>估值：PE(TTM)、PB 取中位数，剔除负值及 PE&gt;500、PB&gt;50 的极端值；破净率 = PB&lt;1 占比。</li>
+      <li>涨跌停：优先用交易所口径的涨跌停池；接口不可用时按板块价格笼子近似（主板 ±10%、双创 ±20%、北交所 ±30%、ST ±5%）。</li>
+      <li>股债性价比 ERP = 100 / 全A中位PE − 10Y 国债收益率。</li>
+      <li>市场状态分：5 因子加权，<b>只对可用因子归一化</b>，缺失因子不按 0 分计入。</li>
+      <li>回测：双均线信号次日生效，单边成本 {config.BACKTEST['cost_bps']}bp + 滑点 {config.BACKTEST['slip_bps']}bp。</li>
+    </ul>
+  </div>
+  <div class="card">
+    <b>已知限制（不做隐藏）</b>
+    <ul class="tight">
+      <li>全A中位 PE 的历史分位需要逐日快照积累，当前样本 {snap['history_samples']} 天，
+          {config.MIN_PERCENTILE_SAMPLES} 天以内不给分位。</li>
+      <li>北向资金自 2024-08-19 起停止实时披露，本页不提供该指标，也不拿旧值充数。</li>
+      <li>港股/美股仅取实时报价，无日线，因此不给区间涨跌与分位。</li>
+      <li>逐票样本来自新浪 hs_a 接口，与交易所公布家数存在差异（停牌、退市整理、代码迁移等）。</li>
+      <li>交易日判定按工作日估算，未接入节假日日历；长假附近滞后天数会偏高。</li>
+      <li>回测为规则演示，不含冲击成本与容量约束，不构成任何投资建议。</li>
+    </ul>
+  </div>
+</div>"""
+
+
+def render(snap: dict) -> str:
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231d3f66'/%3E%3Cpath d='M3 11l3-4 3 2 4-6' stroke='%23fff' fill='none' stroke-width='1.6'/%3E%3C/svg%3E">
+<title>市场全景 · {esc(snap['trade_date'])} · stockintel</title>
+<style>{CSS}</style>
+</head><body><div class="wrap">
+{render_header(snap)}
+{render_hero(snap)}
+{render_kpis(snap)}
+{render_indices(snap)}
+{render_breadth(snap)}
+{render_industries(snap)}
+{render_cross_asset(snap)}
+{render_rates(snap)}
+{render_backtest(snap)}
+{render_sources(snap)}
+{render_method(snap)}
+<footer>
+  由 stockintel.market 生成于 {esc(snap['generated_at'])} ·
+  数据日 {esc(snap['trade_date'])} · 采集 {snap['elapsed_s']}s ·
+  页面无外部请求、无 JS 依赖、无第三方字体 ·
+  {esc(config.DISCLAIMER)}
+</footer>
+</div></body></html>"""
+
+
+def render_markdown(snap: dict) -> str:
+    """同一份快照的 Markdown 版,方便直接贴进日报或微信。"""
+    m = snap["market"]
+    b, v, lim, y = m["breadth"], m["valuation"], m["limit"], m["yields"]
+    regime = snap["regime"]
+    lines = [
+        "# 市场全景 %s" % snap["trade_date"],
+        "",
+        "> 数据日 %s · 生成 %s · %s · 采集 %ss · 数据源 %d/%d · 逐票样本 %s 只"
+        % (snap["trade_date"], snap["generated_at"], snap["session"], snap["elapsed_s"],
+           snap["coverage"]["sources_ok"], snap["coverage"]["sources_total"],
+           "{:,}".format(snap["coverage"]["all_a_rows"])),
+        "",
+        "## 状态",
+        "",
+        "**%s**（%.1f 分，因子覆盖率 %.0f%%）%s"
+        % (regime["label"]["name"], regime["score"] or 0, regime["coverage"] * 100,
+           "：" + regime["label"].get("hint", "")),
+        "",
+    ]
+    for name, factor in regime["factors"].items():
+        label = {"breadth": "宽度", "volume": "量能", "trend": "趋势",
+                 "valuation": "估值", "sentiment": "情绪"}.get(name, name)
+        if factor.get("available"):
+            lines.append("- %s：%.0f 分（权重 %.0f%%）— %s"
+                         % (label, factor.get("score") or 0, factor["weight"] * 100,
+                            factor.get("detail", "")))
+        else:
+            lines.append("- %s：未参与（%s）" % (label, factor.get("reason", "缺失")))
+    lines += [
+        "",
+        "## 关键指标",
+        "",
+        "| 指标 | 数值 | 说明 |",
+        "|---|---|---|",
+        "| 上涨占比 | %.1f%% | 上涨 %s / 下跌 %s / 平盘 %s |"
+        % (b["adv_ratio"], "{:,}".format(b["adv"]), "{:,}".format(b["dec"]), "{:,}".format(b["flat"])),
+        "| 个股中位涨跌 | %+.2f%% | 均值 %+.2f%% |" % (b["median_pct"], b["mean_pct"]),
+        "| 两市成交额 | %s 亿 | %s |"
+        % ("{:,.0f}".format(b["amount_yi"]), m.get("amount_basis", "")),
+        "| 涨停 / 跌停 | %d / %d | %s |"
+        % (lim["up"], lim["down"], "交易所口径" if lim.get("method") == "exchange" else "近似口径"),
+        "| 全 A 中位 PE | %.2f | 有效样本 %s 只 |" % (v["pe_median"], "{:,}".format(v["pe_n"])),
+        "| 全 A 中位 PB | %.2f | 破净率 %.1f%% |" % (v["pb_median"], v["below_book_ratio"]),
+    ]
+    if m["erp"].get("available"):
+        lines.append("| 股债性价比 ERP | %.2f%% | 100/中位PE − 10Y 国债 |" % m["erp"]["value"])
+    if y.get("available"):
+        lines.append("| 10Y 国债 | %.2f%% | 中债 %s |" % (y["curve"]["cn_10y"], y["as_of"]))
+        if y.get("spread_cn_us_10y") is not None:
+            lines.append("| 中美 10Y 利差 | %.2fpct | 美债 %s |"
+                         % (y["spread_cn_us_10y"], y.get("prev_as_of") or y["as_of"]))
+    if m["margin"].get("available"):
+        lines.append("| 两融余额 | %s 亿 | 截至 %s |"
+                     % ("{:,.1f}".format(m["margin"]["balance_yi"]), m["margin"]["as_of"]))
+    lines += ["", "## 指数", "", "| 指数 | 收盘 | 当日 | 5 日 | 20 日 | 60 日 |",
+              "|---|---|---|---|---|---|"]
+    for item in m["indices"]:
+        if not item.get("available"):
+            lines.append("| %s | — | 未取到 | — | — | — |" % item["name"])
+            continue
+        def fmt(x):
+            return "—" if x is None else "%+.2f%%" % x
+        lines.append("| %s | %s | %s | %s | %s | %s |"
+                     % (item["name"], "{:,.2f}".format(item["close"]), fmt(item.get("pct")),
+                        fmt(item.get("r5")), fmt(item.get("r20")), fmt(item.get("r60"))))
+    bt = snap.get("backtest") or {}
+    if bt.get("enabled"):
+        ma, hold = bt["ma"]["stats"], bt["hold"]
+        lines += ["", "## 回测（%s，含成本）" % bt["index"], "",
+                  "| 策略 | 年化 | 夏普 | 最大回撤 | 交易次数 |", "|---|---|---|---|---|",
+                  "| 双均线 20/60 | %.2f%% | %.2f | %.2f%% | %s |"
+                  % (ma["cagr"], ma["sharpe"], ma["mdd"], ma["trades"]),
+                  "| 买入持有 | %.2f%% | %.2f | %.2f%% | — |"
+                  % (hold["cagr"], hold["sharpe"], hold["mdd"]), ""]
+        rnd = bt.get("random") or {}
+        if rnd.get("available"):
+            lines.append("随机基准（同交易次数 %d 条）：夏普 p5 %.2f / 中位 %.2f / p95 %.2f；"
+                         "本策略 %.2f。" % (rnd["n"], rnd["p05"], rnd["p50"], rnd["p95"], ma["sharpe"]))
+    if snap["warnings"]:
+        lines += ["", "## 缺失与告警", ""] + ["- %s" % w for w in snap["warnings"]]
+    lines += ["", "---", "", config.DISCLAIMER]
+    return "\n".join(lines)
+
+
+def build(snapshot_path: str | Path, out_path: str | Path | None = None) -> Path:
+    snapshot_path = Path(snapshot_path)
+    snap = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    html_text = render(snap)
+    out_path = Path(out_path) if out_path else snapshot_path.with_suffix(".html")
+    out_path.write_text(html_text, encoding="utf-8")
+    # 同时落一份 Markdown,方便贴进日报
+    snapshot_path.with_suffix(".md").write_text(render_markdown(snap), encoding="utf-8")
+    return out_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="render market snapshot to self-contained HTML")
+    parser.add_argument("snapshot", help="data/market_YYYYMMDD.json")
+    parser.add_argument("--out", help="输出 HTML 路径")
+    args = parser.parse_args(argv)
+    path = build(args.snapshot, args.out)
+    size = path.stat().st_size / 1024
+    print(json.dumps({"html": str(path), "kb": round(size, 1)}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
