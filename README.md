@@ -65,6 +65,10 @@ python -m market.serve --port 8791            # 本地预览 → http://127.0.0.
 - 打分只用历史分位或公开的阈值，口径见 [docs/METHODOLOGY.md](docs/METHODOLOGY.md)。
 - 核心层零依赖；可选模块失败只降级，不会拖垮主流程。
 
+## 在线版（GitHub Pages）
+
+市场实验室站点：<https://greatbeing.github.io/stockintel/>（数据源为当日采集的公开行情快照，工作日收盘后自动刷新）。持仓日报的合成示例见站点内 `examples/report.html`。
+
 ## 文档
 
 [架构](docs/ARCHITECTURE.md) · [口径手册](docs/METHODOLOGY.md) · [为什么免费](docs/FREE.md) · [故障排查](docs/TROUBLESHOOTING.md) · [贡献](CONTRIBUTING.md)
