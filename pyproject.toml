@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stockintel"
+version = "2.0.0.dev0"
+description = "完全免费的 A 股智能分析系统：确定性信号 + LLM 文字点评，诚信优先、可复核"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = []  # 核心层零第三方依赖
+
+[project.optional-dependencies]
+data = ["akshare>=1.12"]
+
+[project.scripts]
+stockintel = "stockintel.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
