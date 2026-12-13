@@ -6,6 +6,7 @@
   python -m unittest discover -s tests -v
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -18,8 +19,6 @@ sys.path.insert(0, str(REPO_ROOT / "llm"))
 import review_lean  # noqa: E402
 
 EXAMPLES = REPO_ROOT / "examples"
-
-import os  # noqa: E402
 
 # 子进程固定 UTF-8 输出、父进程固定 UTF-8 解码，不受 Windows GBK 与外部 PYTHONIOENCODING 影响
 UTF8 = {"encoding": "utf-8", "env": dict(os.environ, PYTHONIOENCODING="utf-8")}
