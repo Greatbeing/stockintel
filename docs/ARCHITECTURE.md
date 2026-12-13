@@ -9,7 +9,7 @@ src/stockintel/
 ├── analysis/   纯函数：market_state（四维分位分 + 规则化状态标签）
 ├── llm/        review：只写文字，数字由 core.metrics 预先算好
 ├── report/     context（只算）→ sections / market_section（只渲染）→ markdown / html
-└── cli.py      stockintel build | review | market | doctor
+└── cli.py      stockintel build | review | market | position | watch | doctor
 ```
 
 依赖方向是单向的：`data` → `analysis` → `report`，各层都依赖 `core`。`core`、`analysis`、`report`、`llm` 不允许 import akshare，CI 会检查。
@@ -30,7 +30,9 @@ stockintel build [--html] → report .md / .html     （纯组装 + 自查 + 待
 2. 持仓复盘
 3. 明日待执行
 4. 风险提示
-5. 待核对：包括通过项、口径差异、数据时点不一致、取数失败
+4之二. 持仓排雷与行业位置（仅在配置了 `inputs.position` 时生成）
+5. 明日观察（仅在配置了 `inputs.watch` 时生成）
+6. 待核对：包括通过项、口径差异、数据时点不一致、取数失败
 
 ## 扩展方式
 

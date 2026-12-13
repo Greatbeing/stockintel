@@ -26,6 +26,10 @@ if ($codes) {
   if ($LASTEXITCODE -ne 0) { Write-Host 'WARN 排雷采集失败，该节将写「数据不足」' }
 }
 
+# 1c. 明日观察（可选，失败只降级）
+python -m stockintel watch --date $Date --out "$ResultsDir/watch_$Date.json"
+if ($LASTEXITCODE -ne 0) { Write-Host 'WARN 指数采集失败，明日观察将写「数据不足」' }
+
 # 2. LLM 复盘（免费模型；额度耗尽即停，不静默换模型）
 if (-not $SkipReview) {
   python -m stockintel review --verify $Verify --date $Date --model $Model --out "$ResultsDir/review_$Date.md"
@@ -44,6 +48,7 @@ inputs:
   buy_signals: buy_signals_$Date.csv
   market: market_$Date.json
   position: position_$Date.json
+  watch: watch_$Date.json
 output:
   report: report_$Date.md
   log: logs/build.log

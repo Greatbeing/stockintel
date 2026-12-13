@@ -180,6 +180,23 @@ def cmd_position(args):
     return 0
 
 
+def cmd_watch(args):
+    import json
+    from .data.watch import collect
+    from .core.errors import DataUnavailable
+    iso = "%s-%s-%s" % (args.date[:4], args.date[4:6], args.date[6:])
+    try:
+        facts = collect(iso)
+    except DataUnavailable as exc:
+        print("WATCH STOPPED: %s" % exc, file=sys.stderr)
+        return 3
+    out = Path(args.out or REPO_ROOT / "data" / ("watch_%s.json" % args.date))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(facts, ensure_ascii=False), encoding="utf-8")
+    print("wrote %s indices=%d errors=%d" % (out, len(facts["series"]), len(facts["errors"])))
+    return 0
+
+
 def add_review_args(p):
     p.add_argument("--verify", default=None)
     p.add_argument("--date", default=None)
@@ -210,6 +227,10 @@ def main(argv=None):
     ps.add_argument("--codes", required=True)
     ps.add_argument("--out", default=None)
     ps.set_defaults(func=cmd_position)
+    w = sub.add_parser("watch", help="采集明日观察所需指数日线（需 akshare）")
+    w.add_argument("--date", required=True)
+    w.add_argument("--out", default=None)
+    w.set_defaults(func=cmd_watch)
     d = sub.add_parser("doctor", help="环境自检")
     d.set_defaults(func=cmd_doctor)
     args = ap.parse_args(argv)

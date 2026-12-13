@@ -103,5 +103,6 @@ def audit(ctx):
 
 from .market_section import market  # noqa: E402
 from .position_section import position  # noqa: E402
+from .watch_section import watch  # noqa: E402
 
-DEFAULT_SECTIONS = (header, market, overview, review, pending, risk, position, audit)
+DEFAULT_SECTIONS = (header, market, overview, review, pending, risk, position, watch, audit)

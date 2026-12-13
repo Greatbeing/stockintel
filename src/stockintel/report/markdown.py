@@ -3,6 +3,7 @@
 from .context import build_context
 from .market_section import attach_market
 from .position_section import attach_position
+from .watch_section import attach_watch
 from .sections import DEFAULT_SECTIONS
 
 
@@ -18,4 +19,5 @@ def build_report(cfg, verify, review_text, signals_rows, pending_rows, logger=No
     ctx = build_context(cfg, verify, review_text, signals_rows, pending_rows)
     attach_market(ctx)
     attach_position(ctx)
+    attach_watch(ctx)
     return render(ctx), ctx["report_path"], ctx["expected_date"]
