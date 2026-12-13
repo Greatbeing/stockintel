@@ -2,6 +2,7 @@
 
 from .context import build_context
 from .market_section import attach_market
+from .position_section import attach_position
 from .sections import DEFAULT_SECTIONS
 
 
@@ -16,4 +17,5 @@ def build_report(cfg, verify, review_text, signals_rows, pending_rows, logger=No
     """与 v1 同签名同返回：(report_text, report_path, expected_date)。"""
     ctx = build_context(cfg, verify, review_text, signals_rows, pending_rows)
     attach_market(ctx)
+    attach_position(ctx)
     return render(ctx), ctx["report_path"], ctx["expected_date"]

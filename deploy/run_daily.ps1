@@ -19,6 +19,13 @@ if (-not (Test-Path $Verify)) { Write-Host "verify 缺失：$Verify（休市或�
 python -m stockintel market --date $Date --out "$ResultsDir/market_$Date.json"
 if ($LASTEXITCODE -ne 0) { Write-Host 'WARN 市场环境采集失败，第零节将写「数据不足」' }
 
+# 1b. 持仓排雷与行业位置（可选，失败只降级）
+$codes = (Get-Content $Verify -Raw -Encoding UTF8 | ConvertFrom-Json | Where-Object { $_.holding_now } | ForEach-Object { $_.code }) -join ','
+if ($codes) {
+  python -m stockintel position --date $Date --codes $codes --out "$ResultsDir/position_$Date.json"
+  if ($LASTEXITCODE -ne 0) { Write-Host 'WARN 排雷采集失败，该节将写「数据不足」' }
+}
+
 # 2. LLM 复盘（免费模型；额度耗尽即停，不静默换模型）
 if (-not $SkipReview) {
   python -m stockintel review --verify $Verify --date $Date --model $Model --out "$ResultsDir/review_$Date.md"
@@ -36,6 +43,7 @@ inputs:
   review: review_$Date.md
   buy_signals: buy_signals_$Date.csv
   market: market_$Date.json
+  position: position_$Date.json
 output:
   report: report_$Date.md
   log: logs/build.log

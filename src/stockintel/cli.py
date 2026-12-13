@@ -162,6 +162,24 @@ def cmd_market(args):
     return 0
 
 
+def cmd_position(args):
+    import json
+    from .data.position import collect
+    from .core.errors import DataUnavailable
+    codes = [c.strip() for c in args.codes.split(",") if c.strip()]
+    iso = "%s-%s-%s" % (args.date[:4], args.date[4:6], args.date[6:])
+    try:
+        facts = collect(codes, iso)
+    except DataUnavailable as exc:
+        print("POSITION STOPPED: %s" % exc, file=sys.stderr)
+        return 3
+    out = Path(args.out or REPO_ROOT / "data" / ("position_%s.json" % args.date))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(facts, ensure_ascii=False, indent=1), encoding="utf-8")
+    print("wrote %s cats=%s errors=%d" % (out, sorted(k for k in facts if k != "errors"), len(facts["errors"])))
+    return 0
+
+
 def add_review_args(p):
     p.add_argument("--verify", default=None)
     p.add_argument("--date", default=None)
@@ -187,6 +205,11 @@ def main(argv=None):
     m.add_argument("--date", required=True, help="YYYYMMDD")
     m.add_argument("--out", default=None)
     m.set_defaults(func=cmd_market)
+    ps = sub.add_parser("position", help="采集持仓排雷事实（需 akshare）")
+    ps.add_argument("--date", required=True)
+    ps.add_argument("--codes", required=True)
+    ps.add_argument("--out", default=None)
+    ps.set_defaults(func=cmd_position)
     d = sub.add_parser("doctor", help="环境自检")
     d.set_defaults(func=cmd_doctor)
     args = ap.parse_args(argv)
