@@ -56,6 +56,11 @@ def cmd_build(args):
         logger.info("step 6/6 写入报告: %s" % report_path)
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(report, encoding="utf-8")
+        if getattr(args, "html", False):
+            from .report.html import markdown_to_html
+            hp = report_path.with_suffix(".html")
+            hp.write_text(markdown_to_html(report, "stockintel 日报 %s" % date), encoding="utf-8")
+            logger.info("  html=%s" % hp)
         status = "OK"
         return 0
     except BuildError as exc:
@@ -132,6 +137,31 @@ def cmd_doctor(_args):
     return 0 if ok else 1
 
 
+def cmd_market(args):
+    import json
+    from .data import history
+    from .data.market import collect
+    from .core.errors import DataUnavailable
+    date = args.date
+    iso = "%s-%s-%s" % (date[:4], date[4:6], date[6:])
+    try:
+        facts = collect(date)
+    except DataUnavailable as exc:
+        print("MARKET STOPPED: %s" % exc, file=sys.stderr)
+        return 3
+    snap = {"date": iso}
+    for f in history.FIELDS:
+        if f in facts and facts[f].get("data_date") == iso:
+            snap[f] = facts[f]["value"]
+    rows = history.append(snap) if len(snap) > 1 else history.load()
+    history.merge_into(facts, rows, iso)
+    out = Path(args.out or REPO_ROOT / "data" / ("market_%s.json" % date))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(facts, ensure_ascii=False, indent=1), encoding="utf-8")
+    print("wrote %s fields=%s errors=%d" % (out, sorted(k for k in facts if k != "errors"), len(facts["errors"])))
+    return 0
+
+
 def add_review_args(p):
     p.add_argument("--verify", default=None)
     p.add_argument("--date", default=None)
@@ -148,10 +178,15 @@ def main(argv=None):
     b = sub.add_parser("build", help="组装日报（纯组装，不调模型）")
     b.add_argument("--config", default=str(REPO_ROOT / "config.yaml"))
     b.add_argument("--out", default=None)
+    b.add_argument("--html", action="store_true", help="同时输出单文件 HTML")
     b.set_defaults(func=cmd_build)
     r = sub.add_parser("review", help="LLM 文字复盘（只写文字）")
     add_review_args(r)
     r.set_defaults(func=cmd_review)
+    m = sub.add_parser("market", help="采集市场环境事实（需 akshare）")
+    m.add_argument("--date", required=True, help="YYYYMMDD")
+    m.add_argument("--out", default=None)
+    m.set_defaults(func=cmd_market)
     d = sub.add_parser("doctor", help="环境自检")
     d.set_defaults(func=cmd_doctor)
     args = ap.parse_args(argv)

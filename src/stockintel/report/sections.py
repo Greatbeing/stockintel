@@ -101,4 +101,6 @@ def audit(ctx):
     return lines + [""]
 
 
-DEFAULT_SECTIONS = (header, overview, review, pending, risk, audit)
+from .market_section import market  # noqa: E402
+
+DEFAULT_SECTIONS = (header, market, overview, review, pending, risk, audit)
