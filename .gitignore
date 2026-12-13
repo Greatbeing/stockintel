@@ -5,6 +5,12 @@ data/
 config.yaml
 .env
 *.log
+examples/.build/
+*.egg-info/
+build/
+dist/
+data/cache/
+_site/
 
 # market: 采集缓存与站点产物（可用 market.collect / build_site 重新生成）
 data/raw/

@@ -19,8 +19,9 @@ sys.path.insert(0, str(REPO_ROOT / "llm"))
 import review_lean  # noqa: E402
 
 EXAMPLES = REPO_ROOT / "examples"
-# Windows 默认 cp936:子进程按 UTF-8 输出、父进程按 UTF-8 解码,否则 stdout 解码失败为 None
-SUBPROC = {"encoding": "utf-8", "env": {**os.environ, "PYTHONIOENCODING": "utf-8"}}
+
+# 子进程固定 UTF-8 输出、父进程固定 UTF-8 解码，不受 Windows GBK 与外部 PYTHONIOENCODING 影响
+UTF8 = {"encoding": "utf-8", "env": dict(os.environ, PYTHONIOENCODING="utf-8")}
 
 
 def stock(**over):
@@ -95,7 +96,7 @@ class DryRunIntegrationTest(unittest.TestCase):
             [sys.executable, str(REPO_ROOT / "llm" / "review_lean.py"),
              "--verify", str(EXAMPLES / "verify_example.json"),
              "--date", "20261106", "--stocks", "600001,600002", "--dry-run"],
-            capture_output=True, text=True, timeout=60, **SUBPROC,
+            capture_output=True, text=True, timeout=60, **UTF8,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("batch 1 prompt", r.stdout)
@@ -107,7 +108,7 @@ class DryRunIntegrationTest(unittest.TestCase):
             [sys.executable, str(REPO_ROOT / "llm" / "review_lean.py"),
              "--verify", str(EXAMPLES / "verify_example.json"),
              "--date", "20261106", "--stocks", "999999", "--dry-run"],
-            capture_output=True, text=True, timeout=60, **SUBPROC,
+            capture_output=True, text=True, timeout=60, **UTF8,
         )
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("999999", r.stderr)
