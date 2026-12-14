@@ -16,10 +16,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Unit tests (core is zero third-party deps)
-        run: python -m unittest discover -s tests -v
       - name: Install package (no extras)
         run: pip install -e .
+      - name: Unit tests (core is zero third-party deps)
+        run: python -m unittest discover -s tests -v
       - name: Self-check via CLI (examples -> MD + HTML)
         run: |
           stockintel doctor
