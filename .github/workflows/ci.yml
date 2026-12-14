@@ -27,4 +27,9 @@ jobs:
       - name: Legacy entry still works
         run: python report/build_report.py --config examples/config.yaml
       - name: Core must not import akshare
-        run: "! grep -rn 'import akshare' src/stockintel --include=*.py | grep -v '/data/'"
+        run: |
+          if grep -rn 'import akshare' src/stockintel --include='*.py' | grep -v '/data/'; then
+            echo 'FAIL: akshare imported outside stockintel.data'
+            exit 1
+          fi
+          echo 'OK: akshare only imported in stockintel.data'

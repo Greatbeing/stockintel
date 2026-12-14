@@ -127,10 +127,15 @@ def cmd_doctor(_args):
     if sys.version_info < (3, 10):
         print("  FAIL need Python 3.10+")
         ok = False
-    try:
-        import akshare
-        print("akshare %s (optional data layer: available)" % akshare.__version__)
-    except ImportError:
+    import importlib.metadata
+    import importlib.util
+    if importlib.util.find_spec("akshare") is not None:
+        try:
+            ver = importlib.metadata.version("akshare")
+        except importlib.metadata.PackageNotFoundError:
+            ver = "unknown"
+        print("akshare %s (optional data layer: available)" % ver)
+    else:
         print("akshare missing (optional; pip install stockintel[data])")
     from shutil import which
     print("opencode %s" % ("found" if which("opencode") else "missing (needed only for review)"))
