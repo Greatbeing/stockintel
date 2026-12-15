@@ -2,7 +2,7 @@
 
 按报错对号入座。所有「停止」都是有意设计：**宁可停下报错，不静默降级、不扣费、不猜数。**
 
-## LLM 复盘相关（llm/review_lean.py）
+## LLM 复盘相关（stockintel review / llm/review_lean.py）
 
 ### `model quota error` / `free usage limit` / `insufficient account funds`
 - **原因**：免费模型额度耗尽。
@@ -37,7 +37,11 @@
 - **原因**：MA233 需要至少 233 根日线 + 1 根算昨收。
 - **处理**：次新股历史不够时无法算 MA233，属正常停止。
 
-## 组装相关（report/build_report.py）
+## 组装相关（stockintel build / report/build_report.py）
+
+### `WARN 市场环境采集失败` / `WARN 排雷采集失败` / `WARN 指数采集失败`
+- **原因**：可选数据模块（`stockintel market` / `position` / `watch`）取数失败，或未安装 akshare（`pip install -e .[data]`）。
+- **处理**：报告照常生成，对应小节写「数据不足」并记入「待核对」；检查网络或安装后重跑对应命令即可，不影响持仓主流程。
 
 ### `config missing key` / `config line N: expected 'key: value'`
 - **原因**：config.yaml 缺字段或写法不支持（本项目用极简两级 YAML 解析，不支持 tab 缩进/复杂结构）。

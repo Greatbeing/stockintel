@@ -23,7 +23,8 @@
 python -m unittest discover -s tests -v
 
 # 跑示例（输出到 gitignored 的 examples/.build/，不覆盖静态样本）
-python report/build_report.py --config examples/config.yaml
+pip install -e .            # 或设置 PYTHONPATH=src
+python -m stockintel build --config examples/config.yaml --html
 ```
 
 - 改了组装器的口径或结构：`tests/test_example_golden.py` 会失败。这是有意的回归守护——请同步更新 `examples/report_example.md`，并在 PR 里说明口径变化。

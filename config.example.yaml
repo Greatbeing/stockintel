@@ -1,11 +1,14 @@
 # stockintel 配置示例
 # 用法：复制为 config.yaml，填好日期与数据路径，然后运行：
-#   python3 report/build_report.py
+#   stockintel build --config config.yaml --html
+#   或（未安装包时）python -m stockintel build --config config.yaml --html
 # 数据文件（verify JSON / review Markdown / buy_signals CSV）由你自己的筛股流程产出；
-# 本仓库不提供真实行情数据。
+# 本仓库不提供真实行情数据。market / position / watch 为可选输入，分别由
+# stockintel market / position / watch 采集（需 akshare：pip install -e .[data]）；
+# 缺文件时对应小节写「数据不足」，不影响主流程。
 
 project: stockintel
-version: M1
+version: v2
 date: "20261106"
 quant_root: .
 
@@ -13,6 +16,10 @@ inputs:
   verify: data/verify_20261106.json
   review: data/review_20261106.md
   buy_signals: data/buy_signals_20261106.csv
+  # 可选：市场环境（第零节）、持仓排雷与行业位置（四之二节）、明日观察（五节）
+  # market: data/market_20261106.json
+  # position: data/position_20261106.json
+  # watch: data/watch_20261106.json
 
 output:
   report: data/report_20261106.md
