@@ -5,8 +5,11 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    # 工作日收盘后刷新市场实验室数据（UTC 07:40 = 北京时间 15:40）
-    - cron: "40 7 * * 1-5"
+    # 工作日收盘后刷新市场实验室数据（北京时间 = UTC+8）
+    # 主定时 16:17、备用 18:47：错开整点/半点，降低 GitHub 定时调度延迟/丢跑的影响；
+    # 备用定时若发现线上已是当日数据会跳过采集与部署（见 build 里的 guard）。
+    - cron: "17 8 * * 1-5"
+    - cron: "47 10 * * 1-5"
 
 permissions:
   contents: read
@@ -20,21 +23,43 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.guard.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
+      - name: Schedule idempotency guard
+        id: guard
+        if: github.event_name == 'schedule'
+        run: |
+          export LC_ALL=C.UTF-8
+          today=$(TZ=Asia/Shanghai date +%F)
+          live=$(curl -fsSL --max-time 20 --retry 2 https://greatbeing.github.io/stockintel/ \
+            | tr '\n' ' ' | sed 's/<[^>]*>//g' \
+            | grep -o '数据日 [0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}' | head -1 | cut -d' ' -f2 || true)
+          echo "today=$today live=$live"
+          if [ "$live" = "$today" ]; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+            echo "线上数据日已是当日，跳过本次定时采集"
+          else
+            echo "skip=0" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v5
+        if: steps.guard.outputs.skip != '1'
         with:
           python-version: "3.12"
       - uses: actions/setup-node@v4
+        if: steps.guard.outputs.skip != '1'
         with:
           node-version: "20"
           cache: npm
           cache-dependency-path: market/web/package-lock.json
       - name: Install (core + Vela chart assets)
+        if: steps.guard.outputs.skip != '1'
         run: |
           pip install -e .
           npm ci --prefix market/web
       - name: Collect market snapshot & build site
+        if: steps.guard.outputs.skip != '1'
         run: |
           python -m market.collect
           SNAP=$(ls data/market_*.json | sort | tail -1)
@@ -48,10 +73,12 @@ jobs:
           test -f _site/vela.global.min.js
           test -f _site/examples/report.html
       - uses: actions/upload-pages-artifact@v3
+        if: steps.guard.outputs.skip != '1'
         with:
           path: _site
   deploy:
     needs: build
+    if: needs.build.outputs.skip != '1'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
