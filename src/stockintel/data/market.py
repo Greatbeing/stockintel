@@ -39,6 +39,21 @@ def fetch_bond10y(ak):
     return rows[-500:]
 
 
+def fetch_margin(ak):
+    """两融余额（融资余额 + 融券余额，亿元），东财数据中心，T-1 披露，返回自带历史。"""
+    df = ak.stock_margin_account_info()
+    rows = []
+    for d, fin, loan in zip(df["日期"], df["融资余额"], df["融券余额"]):
+        try:
+            v = float(fin) + float(loan)
+        except (TypeError, ValueError):
+            continue
+        if v == v:  # 跳过 NaN
+            rows.append((_iso(d), round(v, 2)))
+    rows.sort()
+    return rows[-750:]
+
+
 def collect(date_key, cache_dir=None):
     """date_key: YYYYMMDD。返回 facts（可直接喂 score_market）。"""
     ak = akshare()
@@ -54,6 +69,9 @@ def collect(date_key, cache_dir=None):
     pe = get("median_pe", fetch_median_pe)
     if pe:
         facts["median_pe"] = {"value": pe[-1][1], "history": [v for _d, v in pe], "data_date": pe[-1][0]}
+    mg = get("margin", fetch_margin)
+    if mg:
+        facts["margin"] = {"value": mg[-1][1], "history": [v for _d, v in mg], "data_date": mg[-1][0]}
     y = get("bond10y", fetch_bond10y)
     if y:
         facts["bond10y"] = {"value": y[-1][1], "data_date": y[-1][0]}

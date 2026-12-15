@@ -20,6 +20,14 @@ class HistoryTest(unittest.TestCase):
             history.merge_into(facts, rows, "2026-12-11")
             self.assertEqual(facts["turnover"]["history"], [1.0])
 
+    def test_merge_does_not_replace_source_history(self):
+        facts = {"turnover": {"value": 5.0, "history": []},
+                 "margin": {"value": 3.0, "history": [1.0, 2.0, 3.0], "data_date": "2026-12-11"}}
+        rows = [{"date": "2026-12-10", "turnover": 4.0, "margin": 1.0}]
+        history.merge_into(facts, rows, "2026-12-11")
+        self.assertEqual(facts["turnover"]["history"], [4.0])
+        self.assertEqual(facts["margin"]["history"], [1.0, 2.0, 3.0])
+
 
 if __name__ == "__main__":
     unittest.main()
