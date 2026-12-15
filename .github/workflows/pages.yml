@@ -69,6 +69,7 @@ jobs:
           stockintel build --config examples/config.yaml --out "$GITHUB_WORKSPACE/_site/examples/report.md" --html
           test -f _site/index.html
           test -f _site/breadth.html
+          test -f _site/watch.html
           test -f _site/chart.html
           test -f _site/vela.global.min.js
           test -f _site/examples/report.html

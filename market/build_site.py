@@ -51,6 +51,11 @@ PANELS = [
         "sub": "配置盘的钱是从 ETF 申赎进的，不是从二级市场成交额看出来的",
         "framework": "份额(f84) × 价格 = 规模；净流入 = Δ份额 × 收盘价",
     },
+    {
+        "id": "watch", "no": "08", "title": "明日观察",
+        "sub": "宽基指数相对 20 / 60 日均线的位置：明天盯哪些点位",
+        "framework": "收盘 × MA20 / MA60 × 距收盘幅度；只列确定性条件，不预测方向",
+    },
 ]
 
 
@@ -637,6 +642,114 @@ def panel_etf(snap: dict) -> str:
 ])}"""
 
 
+# ------------------------------------------------------------------ 面板 08
+WATCH_NAMES = ("上证指数", "沪深300", "中证500", "中证1000", "创业板指")
+MA_WINDOWS = (("ma20", 20), ("ma60", 60))
+
+
+def watch_conditions(snap: dict) -> list[dict]:
+    """与 stockintel.analysis.watch.conditions 同口径：gap_pct = (ma / close - 1) * 100。"""
+    by_name = {str(i.get("name")): i for i in (snap.get("market", {}).get("indices") or [])}
+    out = []
+    for name in WATCH_NAMES:
+        i = by_name.get(name)
+        if not i or not i.get("available") or not i.get("close"):
+            continue
+        close = float(i["close"])
+        for key, n in MA_WINDOWS:
+            m = i.get(key)
+            if m is None:
+                continue
+            m = float(m)
+            gap = (m / close - 1.0) * 100.0
+            out.append({
+                "name": name, "date": str(i.get("as_of") or "?")[:10], "close": close,
+                "window": n, "ma": m, "gap_pct": gap,
+                "side": "上方" if close >= m else "下方",
+            })
+    return out
+
+
+def panel_watch(snap: dict) -> str:
+    conds = watch_conditions(snap)
+    if not conds:
+        return (head(PANELS[7]) + data_health(snap) +
+                '<div class="banner warn">指数均线数据缺失：快照 indices 中没有可用的 MA20 / MA60，未生成观察项。</div>')
+    names = []
+    for c in conds:
+        if c["name"] not in names:
+            names.append(c["name"])
+    missing = [n for n in WATCH_NAMES if n not in names]
+    stale = sorted({c["date"] for c in conds if c["date"] != str(snap.get("trade_date"))})
+    n20 = [c for c in conds if c["window"] == 20]
+    n60 = [c for c in conds if c["window"] == 60]
+    above20 = sum(1 for c in n20 if c["side"] == "上方")
+    above60 = sum(1 for c in n60 if c["side"] == "上方")
+    dates = "、".join(sorted({c["date"] for c in conds}))
+    banners = ""
+    if stale:
+        banners += ('<div class="banner warn">指数日线与快照数据日（%s）不一致：%s；'
+                    '按各自数据日列出，待核对。</div>' % (esc(snap.get("trade_date")), esc("、".join(stale))))
+    if missing:
+        banners += ('<div class="banner warn">未取得指数日线：%s（不参与本页统计）。</div>'
+                    % esc("、".join(missing)))
+    # 每个指数挑距收盘最近的一条均线，作为最接近的位置切换阈值
+    nearest = {}
+    for c in conds:
+        cur = nearest.get(c["name"])
+        if cur is None or abs(c["gap_pct"]) < abs(cur["gap_pct"]):
+            nearest[c["name"]] = c
+    watch_items = []
+    for name in names:
+        c = nearest[name]
+        flip = "跌破" if c["side"] == "上方" else "站上"
+        watch_items.append(
+            "%s 收盘 %s（数据日 %s）：最接近的 %d 日线 %s（距收盘 %+.2f%%）；收盘%s该线则位置切换为%s。"
+            % (esc(name), num(c["close"]), esc(c["date"]), c["window"], num(c["ma"]),
+               c["gap_pct"], flip, "下方" if c["side"] == "上方" else "上方"))
+    lookup = {(c["name"], c["window"]): c for c in conds}
+    body_rows = ""
+    for name in names:
+        c20 = lookup.get((name, 20))
+        c60 = lookup.get((name, 60))
+        any_c = c20 or c60
+        body_rows += (
+            "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
+            "<td>%s</td><td>%s</td><td>%s</td></tr>"
+            % (esc(name), esc(any_c["date"]), num(any_c["close"]),
+               num(c20["ma"]) if c20 else "—",
+               ("%+.2f%%" % c20["gap_pct"]) if c20 else "—",
+               esc(c20["side"]) if c20 else "—",
+               num(c60["ma"]) if c60 else "—",
+               ("%+.2f%%" % c60["gap_pct"]) if c60 else "—",
+               esc(c60["side"]) if c60 else "—"))
+    return f"""
+{head(PANELS[7])}
+{data_health(snap)}
+{banners}
+{verdict(f"{above20}/{len(n20)} 个指数收盘在 20 日线上方",
+         f"60 日线上方 {above60}/{len(n60)}；指数数据日 {esc(dates)}。"
+         "以下只列均线点位与距收盘幅度，是确定性条件项，不预测方向、不构成买卖建议。")}
+{kv([
+    ("20 日线上方", f"{above20}/{len(n20)}", "收盘 ≥ MA20"),
+    ("60 日线上方", f"{above60}/{len(n60)}", "收盘 ≥ MA60"),
+    ("覆盖指数", f"{len(names)}/{len(WATCH_NAMES)}", "宽基指数，与 stockintel watch 一致"),
+    ("指数数据日", esc(dates), "与快照数据日不一致会标待核对"),
+])}
+<h2><em>位置</em>收盘与 20 / 60 日均线（距收盘 = 均线 / 收盘 − 1）</h2>
+<div class="scroll"><table>
+<thead><tr><th>指数</th><th>数据日</th><th>收盘</th><th>MA20</th><th>距收盘</th><th>位置</th>
+<th>MA60</th><th>距收盘</th><th>位置</th></tr></thead>
+<tbody>{body_rows}</tbody></table></div>
+{triggers(watch_items)}
+{limits([
+    "均线由历史收盘价滚动计算（MA20 / MA60 为简单移动平均），是滞后指标；本页只列点位与幅度，不预测方向，不构成买卖建议。",
+    "观察范围为 5 个宽基指数（上证指数、沪深300、中证500、中证1000、创业板指），与 stockintel watch（analysis/watch.py）口径一致。",
+    "样本不足 20 / 60 个交易日时该窗口留空，不用估算值填充；指数数据日取自快照 indices.as_of，与快照数据日不一致时页面标「待核对」，不以快照日覆盖。",
+    "指数日线来源为新浪主源、东财备源（见数据血缘）；停牌、节假日按交易日顺延，均线不含当日盘中变化。",
+])}"""
+
+
 # ------------------------------------------------------------------ 目录
 def render_index(snap: dict) -> str:
     cards = []
@@ -650,7 +763,7 @@ def render_index(snap: dict) -> str:
 <div class="panel-head">
   <div class="no">STOCKINTEL · MARKET LAB</div>
   <h1>市场实验室</h1>
-  <div class="sub">七个面板，每个都回答「现在什么状态、由什么决定、什么条件下会变」。</div>
+  <div class="sub">八个面板，每个都回答「现在什么状态、由什么决定、什么条件下会变」。</div>
 </div>
 {data_health(snap)}
 {kv([
@@ -684,7 +797,8 @@ def build(snapshot_path: str | Path, out_dir: str | Path | None = None) -> list[
     out.mkdir(parents=True, exist_ok=True)
     renderers = {
         "breadth": panel_breadth, "rotation": panel_rotation, "valuation": panel_valuation,
-        "rates": panel_rates, "cross": panel_cross, "backtest": panel_backtest, "etf": panel_etf,
+        "rates": panel_rates, "cross": panel_cross, "backtest": panel_backtest,
+        "etf": panel_etf, "watch": panel_watch,
     }
     written = []
     for p in PANELS:

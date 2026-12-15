@@ -325,6 +325,52 @@ class TestRender(unittest.TestCase):
         self.assertIn("净申购", html)
         self.assertIn("2026-12-10", html)
 
+    def test_watch_panel_conditions_formula(self):
+        from market import build_site
+        snap = self._snapshot()
+        rows = build_site.watch_conditions(snap)
+        self.assertEqual([(r["name"], r["window"]) for r in rows],
+                         [("沪深300", 20), ("沪深300", 60)])
+        ma20 = rows[0]
+        self.assertAlmostEqual(ma20["gap_pct"], (4000 / 3989.75 - 1) * 100, places=6)
+        self.assertEqual(ma20["side"], "下方")             # 3989.75 < 4000
+        self.assertEqual(rows[1]["side"], "上方")           # 3989.75 > 3950
+        html = build_site.panel_watch(snap)
+        self.assertIn("沪深300", html)
+        self.assertIn("4,000.00", html)
+        self.assertIn("3,950.00", html)
+        self.assertIn("+0.26%", html)
+        self.assertIn("不预测方向", html)
+        self.assertIn("未取得指数日线", html)                # 其余 4 个指数缺失要明说
+        self.assertNotIn("按各自数据日列出", html)            # 数据日一致时不出现待核对横幅
+
+    def test_watch_panel_missing_and_stale(self):
+        from market import build_site
+        snap = self._snapshot()
+        snap["market"]["indices"][0]["as_of"] = "2026-12-10"
+        html = build_site.panel_watch(snap)
+        self.assertIn("按各自数据日列出", html)
+        self.assertIn("2026-12-10", html)
+        snap["market"]["indices"] = []
+        html = build_site.panel_watch(snap)
+        self.assertIn("指数均线数据缺失", html)
+
+    def test_site_build_includes_watch_panel(self):
+        import tempfile
+        from pathlib import Path
+        from market import build_site
+        snap = self._snapshot()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "market_20261211.json"
+            src.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+            files = build_site.build(src, Path(tmp) / "site")
+            names = {f.name for f in files}
+            self.assertIn("watch.html", names)
+            self.assertIn("index.html", names)
+            index = (Path(tmp) / "site" / "index.html").read_text(encoding="utf-8")
+            self.assertIn('href="watch.html"', index)
+            self.assertIn("八个面板", index)
+
 
 if __name__ == "__main__":
     unittest.main()
