@@ -167,6 +167,29 @@ class TestBacktest(unittest.TestCase):
         self.assertEqual(out["oos"][0], 2)
 
 
+class TestBeijingTime(unittest.TestCase):
+    """UTC runner 上不能用本机时间判 A 股时段。"""
+
+    def test_now_cn_is_utc_plus_8(self):
+        from datetime import datetime, timedelta, timezone
+        from market import collect
+        before = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=8)
+        got = collect._now_cn()
+        after = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=8)
+        self.assertTrue(before - timedelta(seconds=2) <= got <= after + timedelta(seconds=2))
+
+    def test_session_labels(self):
+        from datetime import datetime
+        from market import collect
+        tue = lambda h, m: datetime(2026, 12, 15, h, m)
+        self.assertEqual(collect._session_now(tue(9, 0)), "盘前")
+        self.assertEqual(collect._session_now(tue(9, 30)), "盘中")
+        self.assertEqual(collect._session_now(tue(12, 0)), "午间休市")
+        self.assertEqual(collect._session_now(tue(13, 30)), "盘中")
+        self.assertEqual(collect._session_now(tue(22, 42)), "收盘后")
+        self.assertEqual(collect._session_now(datetime(2026, 12, 19, 10, 0)), "休市")
+
+
 class TestRender(unittest.TestCase):
     def _snapshot(self):
         return {

@@ -20,7 +20,7 @@ import sys
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import backtest as bt
@@ -35,8 +35,16 @@ def _log(lines: list[str], text: str) -> None:
     print(text)
 
 
+_CST = timezone(timedelta(hours=8))
+
+
+def _now_cn() -> datetime:
+    """北京时间（naive）。GitHub Actions 等 runner 为 UTC，不能直接用 datetime.now() 判盘时段。"""
+    return datetime.now(_CST).replace(tzinfo=None)
+
+
 def _session_now(now: datetime | None = None) -> str:
-    now = now or datetime.now()
+    now = now or _now_cn()
     if now.weekday() >= 5:
         return "休市"
     hm = now.hour * 100 + now.minute
@@ -209,7 +217,7 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_dir = out_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = _now_cn().strftime("%Y-%m-%d")
 
     # 1) 全 A 逐票快照(东财优先,新浪兜底,带本地缓存) --------------------
     cache = raw_dir / ("all_a_%s.json" % today.replace("-", ""))
@@ -576,7 +584,7 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
     history = _load_history(history_path)
     snapshot = {
         "schema": "stockintel.market/1",
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_at": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
         "trade_date": trade_date,
         "session": _session_now(),
         "elapsed_s": round(time.time() - t_start, 1),
