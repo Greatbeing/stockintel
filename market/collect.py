@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import backtest as bt
-from . import config, metrics
+from . import config, history as hist, metrics
 from . import sina
 from . import sources as src
 from . import validate
@@ -119,32 +119,33 @@ def fetch_etfs(etfs, fetch_one, breaker: int):
     return rows, records, warns
 
 
-def _history_path(out_dir: Path) -> Path:
-    return out_dir / "market_history.jsonl"
+def _previous_etf(history: list[dict], trade_date: str) -> dict | None:
+    """历史中最近一条含 ETF 份额、且日期不同于当前交易日的记录（用于算份额环比）。"""
+    return next((r for r in reversed(history)
+                 if r.get("etf") and str(r.get("date")) != str(trade_date)), None)
 
 
-def _load_history(path: Path) -> list[dict]:
-    if not path.is_file():
-        return []
-    rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rows.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
-    return rows
+def _valuation_factor(pe_median: float | None, pe_pct: dict) -> dict:
+    """估值因子：全 A 中位 PE 的自建历史分位（0–100，越高表示相对历史越高）。
 
-
-def _append_history(path: Path, record: dict) -> None:
-    rows = [r for r in _load_history(path) if r.get("date") != record.get("date")]
-    rows.append(record)
-    rows.sort(key=lambda r: str(r.get("date")))
-    with open(path, "w", encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    样本不足（< MIN_PERCENTILE_SAMPLES 个交易日）时不参与打分，权重按其余可用因子归一化。
+    """
+    if pe_median is None:
+        return {}
+    weight = config.REGIME_FACTORS["valuation"][0]
+    if pe_pct.get("available"):
+        value = float(pe_pct["value"])
+        return {
+            "weight": weight, "available": True, "score": value,
+            "detail": "全A中位 PE %.2f，处于 %d 个交易日样本的第 %.1f 分位（分位越高表示相对历史越高）"
+                      % (pe_median, pe_pct["n"], value),
+        }
+    return {
+        "weight": weight, "available": False,
+        "reason": "需要 ≥%d 个交易日的全A中位PE历史（当前 %d 天）"
+                  % (config.MIN_PERCENTILE_SAMPLES, pe_pct.get("n", 0)),
+        "detail": "中位 PE %.2f" % pe_median,
+    }
 
 
 # ------------------------------------------------------------------ 归一化
@@ -220,6 +221,10 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
     raw_dir = out_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
     today = _now_cn().strftime("%Y-%m-%d")
+    history_path = hist.history_path(out_dir)
+    history = hist.load_history(history_path)
+    if history:
+        _log(log, "[hist] 已加载历史样本 %d 天" % len({str(r.get("date")) for r in history}))
 
     # 1) 全 A 逐票快照(东财优先,新浪兜底,带本地缓存) --------------------
     cache = raw_dir / ("all_a_%s.json" % today.replace("-", ""))
@@ -395,9 +400,7 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
     sources.extend(etf_recs)
     warnings.extend(etf_warns)
     if etf_rows:
-        history_rows = _load_history(_history_path(out_dir))
-        prev = next((r for r in reversed(history_rows)
-                     if r.get("etf") and r.get("date") != trade_date), None)
+        prev = _previous_etf(history, trade_date)
         prev_etf = (prev or {}).get("etf") or {}
         rows = []
         for secid, name, data in etf_rows:
@@ -493,6 +496,10 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
         avg20 = sum(vols[-21:-1]) / 20
         amount_ratio = round(vols[-1] / avg20, 3) if avg20 else None
 
+    # 历史样本分位（自建 market_history.jsonl；样本不足时显式 available=False）
+    pe_percentile = hist.percentile_for(history, "pe_median", valuation.get("pe_median"),
+                                        trade_date=trade_date)
+
     # 状态打分 ---------------------------------------------------------
     hs300 = next((r for r in index_rows if r["name"] == "沪深300"), None)
     factors: dict[str, dict] = {}
@@ -512,11 +519,9 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
                             "score": _clamp(50 + (25 if above20 else -25) + (25 if above60 else -25)),
                             "detail": "沪深300 %s20 日线、%s60 日线" % (
                                 "站上" if above20 else "跌破", "站上" if above60 else "跌破")}
-    if valuation.get("pe_median"):
-        factors["valuation"] = {"weight": config.REGIME_FACTORS["valuation"][0], "available": False,
-                                "reason": "需要 ≥%d 个交易日的全A中位PE历史,当前样本不足"
-                                          % config.MIN_PERCENTILE_SAMPLES,
-                                "detail": "中位 PE %.2f" % valuation["pe_median"]}
+    val_factor = _valuation_factor(valuation.get("pe_median"), pe_percentile)
+    if val_factor:
+        factors["valuation"] = val_factor
     if limit_summary.get("available"):
         up, down = limit_summary["up"], limit_summary["down"]
         streak = limit_summary.get("max_streak", 1)
@@ -587,8 +592,32 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
     if n_failed and not warnings:                      # 计数自检:失败必有告警
         warnings.append("计数自检: 有 %d 条请求失败但未产生告警" % n_failed)
 
-    history_path = _history_path(out_dir)
-    history = _load_history(history_path)
+    market_block = {
+        "breadth": breadth, "valuation": valuation, "limit": limit_summary,
+        "amount_yi": breadth.get("amount_yi"), "amount_ratio": amount_ratio,
+        "amount_basis": amount_basis,
+        "indices": index_rows, "industries": industries,
+        "commodities": commodities, "fx": fx,
+        "margin": margin, "northbound": northbound, "yields": yields, "erp": erp,
+        "etf": etf,
+        "freshness": {
+            "all_a": metrics.freshness(trade_date, today, config.STALE_WARN_DAYS, config.STALE_BAD_DAYS),
+            "margin": metrics.freshness(margin.get("as_of"), today,
+                                        config.STALE_WARN_DAYS, config.STALE_BAD_DAYS),
+            "yields": metrics.freshness(yields.get("as_of"), today,
+                                        config.STALE_WARN_DAYS, config.STALE_BAD_DAYS),
+            "limit": metrics.freshness(limit_summary.get("date"), today,
+                                       config.STALE_WARN_DAYS, config.STALE_BAD_DAYS),
+        },
+    }
+    record = hist.build_record(trade_date, market_block, regime)
+    hist_block = hist.snapshot_block(history, record, trade_date=trade_date)
+    if pe_percentile.get("available"):
+        _log(log, "[ok] 历史样本 %d/%d 天，中位 PE 分位 %.1f，估值因子参与打分" % (
+            hist_block["samples"], hist_block["need"], pe_percentile["value"]))
+    else:
+        _log(log, "[hist] 历史样本 %d/%d 天，估值分位样本不足，估值因子不参与打分" % (
+            hist_block["samples"], hist_block["need"]))
     snapshot = {
         "schema": "stockintel.market/1",
         "generated_at": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
@@ -605,40 +634,18 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
             "factors_total": len(factors),
         },
         "data_sources": {"all_a": all_a_source, "industry": industry_source},
-        "market": {
-            "breadth": breadth, "valuation": valuation, "limit": limit_summary,
-            "amount_yi": breadth.get("amount_yi"), "amount_ratio": amount_ratio,
-            "amount_basis": amount_basis,
-            "indices": index_rows, "industries": industries,
-            "commodities": commodities, "fx": fx,
-            "margin": margin, "northbound": northbound, "yields": yields, "erp": erp,
-            "etf": etf,
-            "freshness": {
-                "all_a": metrics.freshness(trade_date, today, config.STALE_WARN_DAYS, config.STALE_BAD_DAYS),
-                "margin": metrics.freshness(margin.get("as_of"), today,
-                                            config.STALE_WARN_DAYS, config.STALE_BAD_DAYS),
-                "yields": metrics.freshness(yields.get("as_of"), today,
-                                            config.STALE_WARN_DAYS, config.STALE_BAD_DAYS),
-                "limit": metrics.freshness(limit_summary.get("date"), today,
-                                           config.STALE_WARN_DAYS, config.STALE_BAD_DAYS),
-            },
-        },
+        "market": market_block,
         "regime": regime,
         "backtest": backtest_result,
         "charts": charts,
         "sources": sources,
         "warnings": warnings,
-        "history_samples": len(history) + 1,
+        "history_samples": hist_block["samples"],
+        "market_history": hist_block,
         "log": log,
     }
 
-    _append_history(history_path, {
-        "date": trade_date, "pe_median": valuation.get("pe_median"),
-        "pb_median": valuation.get("pb_median"), "adv_ratio": breadth.get("adv_ratio"),
-        "amount_yi": breadth.get("amount_yi"), "erp": erp.get("value"),
-        "regime_score": regime_calc.get("score"),
-        "etf": {r["secid"]: r["shares_yi"] for r in (etf.get("rows") or [])},
-    })
+    hist.append_history(history_path, record)
 
     out_path = out_dir / ("market_%s.json" % trade_date.replace("-", ""))
     with open(out_path, "w", encoding="utf-8") as fh:

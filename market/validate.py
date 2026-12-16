@@ -2,7 +2,7 @@
 """市场状态分的离线有效性检验:状态分对未来 N 日收益有没有区分度。
 
 只检验能用指数日线回溯的部分:趋势(25%)+ 量能(20%),口径与 collect.py 当日打分完全一致。
-宽度、情绪需要逐票历史,估值缺历史,这三项无法回测,结论里会写明。
+宽度、情绪需要逐票历史,估值自建样本尚短,这三项暂无法回测,结论里会写明。
 结论按非重叠样本的 Spearman IC 与 t 值给出;无区分度就如实写"未经验证",不调参凑结论。
 """
 
@@ -117,5 +117,5 @@ def validate_regime_proxy(bars: Sequence[dict], horizon: int = 20, step: int | N
         'ic': round(ic, 3), 'ic_nonoverlap': round(ic_n, 3), 't_stat': round(t_stat, 2),
         'buckets': buckets, 'verdict': verdict,
         'range': [str(bars[idx[0]].get('date')), str(bars[idx[-1]].get('date'))],
-        'scope': '仅检验可回溯的趋势+量能两因子(合计权重 45%);宽度、情绪缺逐票历史,估值缺历史,均未检验',
+        'scope': '仅检验可回溯的趋势+量能两因子(合计权重 45%);宽度、情绪缺逐票历史,估值自建样本尚短,三者均未检验',
     }

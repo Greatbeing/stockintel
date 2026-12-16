@@ -33,6 +33,19 @@ stockintel build [--html] → report .md / .html     （纯组装 + 自查 + 待
 stockintel demo [--dir DIR] [--force] → 示例目录 + .build/report.md / .html
 ```
 
+## 市场实验室（market/，与 stockintel 包独立）
+
+```
+market/collect.py   采集编排：全A/指数/行业/涨跌停/两融/国债/ETF → data/market_YYYYMMDD.json
+market/history.py   data/market_history.jsonl 读写、按日期去重、PE/PB/ERP 历史分位与近 60 样本轨迹
+market/build_site.py 8 面板站点 + 首页开放数据（data/market_snapshot.json / data/market_history.jsonl）
+.github/workflows/pages.yml  工作日定时采集；从 market-history 分支恢复样本 → 采集 → 构建 → 变化时提交推送
+```
+
+- 市场实验室快照与历史样本写在 `data/`；`stockintel` 包的 facts 文件写在 `data/facts/`，互不覆盖。
+- 估值分位与状态分中的估值因子只在历史样本 ≥240 个交易日时启用；不足时显式 `available=false`，权重按其余可用因子归一化。
+- 线上历史持久化在独立分支 `market-history`（不碰 `main`），推送失败只告警、不阻断 Pages 部署。
+
 ## 报告结构
 
 0. 市场环境（仅在配置了 `inputs.market` 时生成）

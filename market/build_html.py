@@ -506,6 +506,15 @@ def render_sources(snap: dict) -> str:
 
 def render_method(snap: dict) -> str:
     m = snap["market"]
+    mh = snap.get("market_history") or {}
+    hist_samples = mh.get("samples", snap.get("history_samples", 1))
+    need = mh.get("need", config.MIN_PERCENTILE_SAMPLES)
+    if hist_samples >= need:
+        hist_note = ("全A中位 PE 的历史分位来自自建逐日快照，当前样本 %d 天，已启用（≥%d 天）；"
+                     "分位越高表示相对历史越高。" % (hist_samples, need))
+    else:
+        hist_note = ("全A中位 PE 的历史分位需要逐日快照积累，当前样本 %d 天，"
+                     "%d 天以内不给分位（估值因子暂不参与）。" % (hist_samples, need))
     return f"""
 <h2><em>10</em>方法与口径</h2>
 <div class="split">
@@ -523,8 +532,7 @@ def render_method(snap: dict) -> str:
   <div class="card">
     <b>已知限制（不做隐藏）</b>
     <ul class="tight">
-      <li>全A中位 PE 的历史分位需要逐日快照积累，当前样本 {snap['history_samples']} 天，
-          {config.MIN_PERCENTILE_SAMPLES} 天以内不给分位。</li>
+      <li>{esc(hist_note)}</li>
       <li>北向资金自 2024-08-19 起停止实时披露，本页不提供该指标，也不拿旧值充数。</li>
       <li>港股/美股仅取实时报价，无日线，因此不给区间涨跌与分位。</li>
       <li>逐票样本来自{esc(all_a_source_label(snap))}（东财优先、新浪兜底），与交易所公布家数存在差异（停牌、退市整理、代码迁移等）。</li>
@@ -542,6 +550,7 @@ def render(snap: dict) -> str:
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231d3f66'/%3E%3Cpath d='M3 11l3-4 3 2 4-6' stroke='%23fff' fill='none' stroke-width='1.6'/%3E%3C/svg%3E">
 <title>市场全景 · {esc(snap['trade_date'])} · stockintel</title>
+<meta name="description" content="{esc('stockintel 市场全景：A 股市场状态、宽度、估值、利率、跨资产、回测与数据血缘的静态快照，数据日 ' + str(snap['trade_date']) + '。')}">
 <style>{CSS}</style>
 </head><body><div class="wrap">
 {render_header(snap)}

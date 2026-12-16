@@ -182,6 +182,25 @@ class DocsConsistencyTest(unittest.TestCase):
         self.assertIn("data/facts/market_YYYYMMDD.json", doc)
         self.assertNotIn("配置盘的钱从申赎进", doc)
 
+    def test_history_persistence_documented_and_wired_in_workflow(self):
+        market_doc = (DOCS / "MARKET.md").read_text(encoding="utf-8")
+        method = (DOCS / "METHODOLOGY.md").read_text(encoding="utf-8")
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        for text in (market_doc, method, readme):
+            self.assertIn("market-history", text)
+        self.assertIn("market_history.jsonl", market_doc)
+        self.assertIn("240 个交易日后启用", method)
+        self.assertIn("market/history.py", (DOCS / "ARCHITECTURE.md").read_text(encoding="utf-8"))
+
+        workflow = (REPO_ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
+        self.assertIn("contents: write", workflow)
+        self.assertIn("market-history", workflow)
+        self.assertIn("Restore market history", workflow)
+        self.assertIn("Persist market history", workflow)
+        self.assertIn("continue-on-error: true", workflow)
+        self.assertIn("test -f _site/data/market_snapshot.json", workflow)
+        self.assertIn("test -f _site/data/market_history.jsonl", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

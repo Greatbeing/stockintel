@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from market import backtest, build_html, metrics
+from market import backtest, build_html, config, metrics
 
 
 class TestBasics(unittest.TestCase):
@@ -394,6 +394,190 @@ class TestRender(unittest.TestCase):
         self.assertIn("状态分 — · 无法判定", html)
         self.assertIn("上涨占比 —", html)
         self.assertIn("样本来自新浪", html)
+
+    def test_valuation_panel_history_progress_and_ready_percentile(self):
+        from market import build_site
+        snap = self._snapshot()
+        html = build_site.panel_valuation(snap)
+        self.assertIn("样本不足（需 ≥240 个交易日，当前 1 天）", html)
+        self.assertIn("1 / 240 天", html)
+        self.assertNotIn('href="data/market_history.jsonl"', html)  # 旧快照没有历史块时不放死链
+        tail = [{"date": "2026-12-%02d" % (i % 28 + 1), "pe_median": 30 + i * 0.1,
+                 "pb_median": 2 + i * 0.01, "erp": 1.5 + i * 0.01, "adv_ratio": 45 + i % 10}
+                for i in range(12)]
+        snap["market_history"] = {
+            "samples": 300, "need": 240, "remaining": 0, "ready": True,
+            "percentiles": {
+                "pe_median": {"available": True, "value": 72.5, "n": 300},
+                "pb_median": {"available": True, "value": 55.0, "n": 300},
+                "erp": {"available": True, "value": 68.0, "n": 300},
+            },
+            "tail": tail,
+        }
+        snap["history_samples"] = 300
+        html = build_site.panel_valuation(snap)
+        self.assertIn("72.5%", html)
+        self.assertIn("300 / 240 天", html)
+        self.assertIn('<svg class="spark"', html)
+        self.assertIn('href="data/market_history.jsonl"', html)
+        self.assertIn("估值分位与估值因子已启用", html)
+        self.assertNotIn("样本不足（需", html)
+
+    def test_site_build_publishes_open_data_and_meta(self):
+        import tempfile
+        from pathlib import Path
+        from market import build_site
+        snap = self._snapshot()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "market_20261211.json"
+            src.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+            (Path(tmp) / "market_history.jsonl").write_text(
+                '{"date":"2026-12-11"}\n{"date":"2026-12-12"}\n', encoding="utf-8")
+            out = Path(tmp) / "site"
+            files = build_site.build(src, out)
+            names = {f.name for f in files}
+            self.assertIn("market_snapshot.json", names)
+            self.assertIn("market_history.jsonl", names)
+            index = (out / "index.html").read_text(encoding="utf-8")
+            self.assertIn('href="data/market_snapshot.json"', index)
+            self.assertIn('href="data/market_history.jsonl"', index)
+            self.assertIn("2 条", index)
+            self.assertIn("开放数据", index)
+            self.assertIn('name="description"', index)
+            self.assertIn('property="og:title"', index)
+            page = (out / "breadth.html").read_text(encoding="utf-8")
+            self.assertIn('<meta name="description" content="市场状态与宽度：', page)
+            self.assertTrue((out / "data" / "market_snapshot.json").is_file())
+            self.assertEqual(
+                (out / "data" / "market_history.jsonl").read_text(encoding="utf-8").count("\n"), 2)
+
+
+class TestHistory(unittest.TestCase):
+    def test_load_and_append_dedupes_by_date(self):
+        import tempfile
+        from pathlib import Path
+        from market import history
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "market_history.jsonl"
+            self.assertEqual(history.load_history(path), [])
+            path.write_text(
+                '{"date":"2026-12-12","pe_median":30}\nbad-line\n\n{"date":"2026-12-11","pe_median":31}\n',
+                encoding="utf-8")
+            rows = history.load_history(path)
+            self.assertEqual([r["date"] for r in rows], ["2026-12-11", "2026-12-12"])
+            history.append_history(path, {"date": "2026-12-12", "pe_median": 33})
+            rows = history.load_history(path)
+            self.assertEqual([r["date"] for r in rows], ["2026-12-11", "2026-12-12"])
+            self.assertEqual(rows[-1]["pe_median"], 33)
+
+    def test_build_record_extracts_raw_readings_and_etf(self):
+        from market import history
+        market = {
+            "valuation": {"pe_median": 31.61, "pb_median": 2.29, "below_book_ratio": 10.5},
+            "breadth": {"adv_ratio": 52.4, "amount_yi": 17247.2},
+            "amount_ratio": 1.12,
+            "limit": {"up": 60, "down": 5},
+            "margin": {"available": False, "balance_yi": 22000.0},
+            "yields": {"available": False, "curve": {"cn_10y": 1.5}},
+            "erp": {"available": True, "value": 1.65},
+            "etf": {"available": True, "rows": [
+                {"secid": "1.510300", "shares_yi": 594.5}, {"secid": "0.159919"}]},
+        }
+        row = history.build_record("2026-12-16", market, {"score": 46.3})
+        self.assertEqual(row["date"], "2026-12-16")
+        self.assertEqual(row["pe_median"], 31.61)
+        self.assertEqual(row["erp"], 1.65)
+        self.assertIsNone(row["margin_balance_yi"])   # 缺失写 null，不补 0
+        self.assertIsNone(row["cn_10y"])
+        self.assertEqual(row["etf"], {"1.510300": 594.5})
+
+    def test_percentile_for_requires_samples_and_excludes_same_date(self):
+        from market import history
+        hist = [{"date": "2026-12-01", "pe_median": 10.0},
+                {"date": "2026-12-02", "pe_median": 20.0},
+                {"date": "2026-12-16", "pe_median": 99.0}]       # 同一交易日旧记录应被排除
+        short = history.percentile_for(hist, "pe_median", 30.0,
+                                       trade_date="2026-12-16", min_samples=4)
+        self.assertFalse(short["available"])
+        self.assertEqual((short["n"], short["need"]), (3, 4))
+        self.assertNotIn("value", short)
+        full = history.percentile_for(hist, "pe_median", 30.0,
+                                      trade_date="2026-12-16", min_samples=3)
+        self.assertTrue(full["available"])
+        self.assertEqual((full["n"], full["value"]), (3, 83.3))
+        missing = history.percentile_for(hist, "pe_median", None,
+                                         trade_date="2026-12-16", min_samples=3)
+        self.assertFalse(missing["available"])
+        self.assertEqual(missing["reason"], "当前值缺失")
+
+    def test_snapshot_block_counts_distinct_days_and_caps_tail(self):
+        from market import history
+        hist = [{"date": "2026-12-%02d" % (i + 1), "pe_median": 20 + i} for i in range(30)]
+        record = {"date": "2026-12-30", "pe_median": 99.0, "pb_median": 2.0, "erp": 1.0}
+        block = history.snapshot_block(hist, record, trade_date="2026-12-30")
+        self.assertEqual(block["samples"], 30)          # 同日期替换，不重复计数
+        self.assertEqual(block["need"], config.MIN_PERCENTILE_SAMPLES)
+        self.assertFalse(block["ready"])
+        self.assertEqual(block["remaining"], config.MIN_PERCENTILE_SAMPLES - 30)
+        self.assertEqual(block["tail"][-1]["date"], "2026-12-30")
+        self.assertLessEqual(len(block["tail"]), history.TAIL_SIZE)
+        self.assertNotIn("etf", block["tail"][-1])
+        self.assertFalse(block["percentiles"]["pe_median"]["available"])
+        self.assertEqual(block["percentiles"]["pe_median"]["n"], 30)
+
+    def test_snapshot_block_ready_after_240_days(self):
+        from market import history
+        hist = [{"date": "2025-%02d-%02d" % (1 + i // 28, 1 + i % 28), "pe_median": 20 + (i % 10)}
+                for i in range(239)]
+        record = {"date": "2026-12-16", "pe_median": 25.0, "pb_median": 2.0, "erp": 1.2}
+        block = history.snapshot_block(hist, record, trade_date="2026-12-16")
+        self.assertEqual(block["samples"], 240)
+        self.assertTrue(block["ready"])
+        self.assertEqual(block["remaining"], 0)
+        self.assertTrue(block["percentiles"]["pe_median"]["available"])
+        self.assertEqual(block["percentiles"]["pe_median"]["n"], 240)
+
+
+class TestValuationFactor(unittest.TestCase):
+    def test_previous_etf_skips_same_day_and_empty_rows(self):
+        from market import collect
+        hist = [
+            {"date": "2026-12-14", "etf": {"1.510300": 590.0}},
+            {"date": "2026-12-15", "etf": {}},
+            {"date": "2026-12-16", "etf": {"1.510300": 600.0}},
+        ]
+        prev = collect._previous_etf(hist, "2026-12-16")
+        self.assertEqual(prev["date"], "2026-12-14")
+        self.assertIsNone(collect._previous_etf(
+            [{"date": "2026-12-16", "etf": {"x": 1}}], "2026-12-16"))
+
+    def test_snapshot_block_feeds_valuation_factor_after_threshold(self):
+        from market import collect, history
+        hist = [{"date": "2025-%02d-%02d" % (1 + i // 28, 1 + i % 28), "pe_median": 20 + (i % 10)}
+                for i in range(239)]
+        record = {"date": "2026-12-16", "pe_median": 25.0, "pb_median": 2.0, "erp": 1.2}
+        block = history.snapshot_block(hist, record, trade_date="2026-12-16")
+        factor = collect._valuation_factor(record["pe_median"], block["percentiles"]["pe_median"])
+        self.assertTrue(factor["available"])
+        self.assertEqual(factor["score"], block["percentiles"]["pe_median"]["value"])
+        self.assertTrue(block["ready"])
+
+    def test_missing_or_insufficient_does_not_fake_score(self):
+        from market import collect
+        self.assertEqual(collect._valuation_factor(None, {}), {})
+        factor = collect._valuation_factor(31.6, {"available": False, "n": 5})
+        self.assertFalse(factor["available"])
+        self.assertNotIn("score", factor)
+        self.assertIn("当前 5 天", factor["reason"])
+        self.assertAlmostEqual(factor["weight"], config.REGIME_FACTORS["valuation"][0])
+
+    def test_available_uses_pe_percentile_as_score(self):
+        from market import collect
+        factor = collect._valuation_factor(31.6, {"available": True, "n": 300, "value": 72.5})
+        self.assertTrue(factor["available"])
+        self.assertEqual(factor["score"], 72.5)
+        self.assertIn("72.5 分位", factor["detail"])
+        self.assertIn("300 个交易日", factor["detail"])
 
 
 if __name__ == "__main__":

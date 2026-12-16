@@ -12,7 +12,8 @@ on:
     - cron: "47 10 * * 1-5"
 
 permissions:
-  contents: read
+  # contents: write 仅用于把 data/market_history.jsonl 持久化到独立分支 market-history
+  contents: write
   pages: write
   id-token: write
 
@@ -42,6 +43,22 @@ jobs:
             echo "线上数据日已是当日，跳过本次定时采集"
           else
             echo "skip=0" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore market history
+        if: steps.guard.outputs.skip != '1'
+        run: |
+          set -euo pipefail
+          mkdir -p data
+          if git fetch --depth=1 origin market-history 2>/dev/null; then
+            if git show FETCH_HEAD:data/market_history.jsonl > data/market_history.jsonl 2>/dev/null; then
+              echo "restored $(wc -l < data/market_history.jsonl) rows from market-history"
+            else
+              echo "market-history has no data/market_history.jsonl, starting fresh"
+              : > data/market_history.jsonl
+            fi
+          else
+            echo "market-history branch not found, starting fresh"
+            : > data/market_history.jsonl
           fi
       - uses: actions/setup-python@v5
         if: steps.guard.outputs.skip != '1'
@@ -73,6 +90,42 @@ jobs:
           test -f _site/chart.html
           test -f _site/vela.global.min.js
           test -f _site/examples/report.html
+          test -f _site/data/market_snapshot.json
+          test -f _site/data/market_history.jsonl
+      - name: Persist market history
+        if: steps.guard.outputs.skip != '1'
+        # 历史样本写入独立分支 market-history；任何失败只告警，不阻断站点部署
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          test -s data/market_history.jsonl
+          export GIT_AUTHOR_NAME="github-actions[bot]"
+          export GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME"
+          export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          TODAY=$(TZ=Asia/Shanghai date +%F)
+          export GIT_INDEX_FILE="$(mktemp -u)"
+          git read-tree --empty
+          git add -f data/market_history.jsonl
+          new_blob=$(git rev-parse ":data/market_history.jsonl")
+          tree=$(git write-tree)
+          rm -f "$GIT_INDEX_FILE"
+          unset GIT_INDEX_FILE
+          if git fetch --depth=1 origin market-history 2>/dev/null; then
+            old_blob=$(git rev-parse FETCH_HEAD:data/market_history.jsonl 2>/dev/null || true)
+            if [ "$old_blob" = "$new_blob" ]; then
+              echo "market history unchanged ($new_blob)"
+              exit 0
+            fi
+            commit=$(git commit-tree "$tree" -p FETCH_HEAD -m "chore(market-history): snapshot $TODAY")
+          else
+            commit=$(git commit-tree "$tree" -m "chore(market-history): snapshot $TODAY")
+          fi
+          if git push origin "$commit:refs/heads/market-history"; then
+            echo "pushed market-history $commit"
+          else
+            echo "::warning::market-history 推送失败，本次部署不受影响，但历史样本可能缺少本日记录"
+          fi
       - uses: actions/upload-pages-artifact@v3
         if: steps.guard.outputs.skip != '1'
         with:

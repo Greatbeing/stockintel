@@ -10,10 +10,11 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 from .build_html import CSS, all_a_source_label, esc, industry_source_label, num, pct
-from . import config
+from . import config, history as hist
 
 _FACTOR_NAMES = {
     "breadth": "宽度", "volume": "量能", "trend": "趋势",
@@ -70,15 +71,28 @@ PANELS = [
 
 
 
+DEFAULT_DESCRIPTION = (
+    "stockintel 市场实验室：以公开行情接口逐日计算 A 股市场状态、估值与股债性价比、"
+    "行业轮动、利率流动性、宽基 ETF 份额变化与均线位置；每个数字标注来源与数据时间，"
+    "缺失显式留白，只做状态描述，不构成投资建议。"
+)
+
+
 # ------------------------------------------------------------------ 公共块
-def page(title: str, body: str, active: str = "") -> str:
+def page(title: str, body: str, active: str = "", description: str = "") -> str:
     nav = "".join(
         f'<a class="nav{" on" if p["id"] == active else ""}" href="{p["id"]}.html">'
         f'<b>{p["no"]}</b>{esc(p["title"])}</a>'
         for p in PANELS)
+    desc = description or DEFAULT_DESCRIPTION
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="{esc(desc)}">
+<meta property="og:title" content="{esc(title)}">
+<meta property="og:description" content="{esc(desc)}">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#1d3f66">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231d3f66'/%3E%3Cpath d='M3 11l3-4 3 2 4-6' stroke='%23fff' fill='none' stroke-width='1.6'/%3E%3C/svg%3E">
 <title>{esc(title)}</title><style>{CSS}{EXTRA_CSS}</style></head>
 <body><div class="wrap">
@@ -132,6 +146,9 @@ EXTRA_CSS = """
 .kv .item .k{font-size:12px;color:var(--sub)}
 .kv .item .v{font-size:22px;font-weight:700;margin-top:2px}
 .kv .item .s{font-size:12px;color:var(--sub);margin-top:2px}
+.kv .item .spark{margin:6px 0 4px;max-width:100%;height:auto}
+.progress{height:6px;border-radius:3px;background:var(--bar);overflow:hidden;margin-top:6px}
+.progress i{display:block;height:100%;background:var(--accent)}
 """
 
 CURRENT: dict = {}
@@ -250,6 +267,17 @@ def panel_breadth(snap: dict) -> str:
     ratio = m.get("amount_ratio")
     ratio_text = f"{ratio:.2f}x" if ratio is not None else "—"
     hs300 = next((i for i in m.get("indices") or [] if i.get("name") == "沪深300"), {})
+    mh = snap.get("market_history") or {}
+    hist_samples = mh.get("samples", snap.get("history_samples", 1))
+    need = mh.get("need", config.MIN_PERCENTILE_SAMPLES)
+    val_factor = (regime.get("factors") or {}).get("valuation") or {}
+    valuation_trigger = (
+        f"全 A 中位 PE 自建历史分位已参与打分（{esc(val_factor.get('detail', ''))}）："
+        "分位 ≥80 时估值因子 ≥80 分、≤20 时 ≤20 分（分位越高表示相对历史越高）。"
+        if val_factor.get("available") else
+        f"全 A 中位 PE 的历史分位需要 <b>{need} 个交易日</b>样本（当前 {hist_samples} 天，"
+        f"还差 {max(0, need - hist_samples)} 天）；达到之前估值因子不参与打分，权重按可用因子归一化。"
+    )
     return f"""
 {head(PANELS[0])}
 {data_health(snap)}
@@ -286,6 +314,7 @@ def panel_breadth(snap: dict) -> str:
     "（公式：50 + 50 × (涨停 − 跌停) / (涨停 + 跌停) + 连板加成）。",
     "量能比升至 <b>1.4 倍</b>时：量能因子得分为 90 分（公式：50 + (量能比 − 1) × 100），"
     "高于或低于 1.0 倍时按同一线性公式增减；若同时上涨占比下降，则宽度与量能两因子方向不一致。",
+    valuation_trigger,
 ])}
 {limits([
     "宽度用逐票快照计数，样本来自" + all_a_source_label(snap) + "（本次 " + f"{b['total']:,}" + " 只），"
@@ -352,11 +381,56 @@ def panel_rotation(snap: dict) -> str:
 
 
 # ------------------------------------------------------------------ 面板 03
+def _trend_block(title: str, tail: list[dict], key: str, unit: str = "", digits: int = 2) -> str:
+    """近 60 个样本的纯静态 SVG 轨迹（零 JS）；样本不足 2 个时明说。"""
+    pts = []
+    for row in tail:
+        value = row.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            pts.append((str(row.get("date") or ""), float(value)))
+    if len(pts) < 2:
+        return (f'<div class="item"><div class="k">{esc(title)}</div>'
+                f'<div class="s">仅有 {len(pts)} 个样本，至少 2 个样本才绘制轨迹</div></div>')
+    values = [v for _, v in pts]
+    lo, hi = min(values), max(values)
+    span = (hi - lo) or 1.0
+    width, height = 260, 56
+    coords = " ".join(
+        f"{4 + i * (width - 8) / (len(values) - 1):.1f},"
+        f"{height - 4 - (v - lo) / span * (height - 8):.1f}"
+        for i, v in enumerate(values))
+    return (
+        f'<div class="item"><div class="k">{esc(title)}</div>'
+        f'<svg class="spark" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
+        f'role="img" aria-label="近 {len(values)} 个样本 {esc(title)} 轨迹">'
+        f'<polyline points="{coords}" fill="none" stroke="var(--accent)" stroke-width="1.8"/></svg>'
+        f'<div class="s">{esc(pts[0][0])} → {esc(pts[-1][0])} · 最低 {lo:,.{digits}f}{unit} · '
+        f'最高 {hi:,.{digits}f}{unit} · 最新 {values[-1]:,.{digits}f}{unit}</div></div>')
+
+
 def panel_valuation(snap: dict) -> str:
     m = snap["market"]
     v, y, erp = m["valuation"], m["yields"], m["erp"]
-    hist = snap.get("history_samples", 1)
-    pe_pct = "样本不足（需 ≥%d 个交易日，当前 %d 天）" % (config.MIN_PERCENTILE_SAMPLES, hist)
+    mh = snap.get("market_history") or {}
+    hist = mh.get("samples", snap.get("history_samples", 1))
+    need = mh.get("need", config.MIN_PERCENTILE_SAMPLES)
+    remaining = mh.get("remaining", max(0, need - hist))
+    pcts = mh.get("percentiles") or {}
+    pe_pct = pcts.get("pe_median") or {}
+    pb_pct = pcts.get("pb_median") or {}
+    erp_pct = pcts.get("erp") or {}
+    tail = mh.get("tail") or []
+
+    def pct_item(item: dict, name: str) -> tuple[str, str]:
+        if item.get("available"):
+            return f"{item['value']:.1f}%", f"n={item['n']} 个交易日；分位越高表示{name}相对历史越高"
+        return "—", "样本不足（当前 %d / %d 天）" % (hist, need)
+
+    pe_pct_text, pe_pct_sub = pct_item(pe_pct, "中位 PE ")
+    if not pe_pct.get("available"):
+        pe_pct_sub = "样本不足（需 ≥%d 个交易日，当前 %d 天）" % (need, hist)
+    pb_pct_text, pb_pct_sub = pct_item(pb_pct, "中位 PB ")
+    erp_pct_text, erp_pct_sub = pct_item(erp_pct, "ERP ")
     erp_text = f"{erp['value']:.2f}%" if erp.get("available") else "—"
     if erp.get("available"):
         if erp["value"] >= 2.5:
@@ -368,19 +442,66 @@ def panel_valuation(snap: dict) -> str:
     else:
         judge = "缺数据，无法计算 ERP"
     below = f"{v['below_book_ratio']:.1f}%" if v.get("below_book_ratio") is not None else "—"
+    pe_note = ""
+    if pe_pct.get("available"):
+        pe_note = "；中位 PE 处于 %d 个交易日样本的第 %.1f 分位" % (pe_pct["n"], pe_pct["value"])
+    ready = bool(pe_pct.get("available"))
+    if ready:
+        progress_text = "估值分位与估值因子已启用"
+    elif hist < need:
+        progress_text = "还差 %d 个交易日" % remaining
+    else:
+        progress_text = "样本天数已满，等待有效 PE 读数"
+    progress = (
+        f'<div class="progress"><i style="width:{min(100.0, hist / need * 100):.0f}%"></i></div>'
+        + esc(progress_text)
+    )
+    if len(tail) >= 2:
+        trend_html = (
+            '<h2><em>轨迹</em>近 %d 个样本（共 %d 天）</h2>' % (len(tail), hist)
+            + '<div class="kv">'
+            + _trend_block("全 A 中位 PE", tail, "pe_median")
+            + _trend_block("全 A 中位 PB", tail, "pb_median")
+            + _trend_block("ERP（%）", tail, "erp", unit="%")
+            + _trend_block("上涨占比（%）", tail, "adv_ratio", unit="%", digits=1)
+            + '</div><div class="note">轨迹取最近 %d 个交易日样本，缺失值不补点；'
+              '<a href="data/market_history.jsonl">下载历史样本 JSONL</a> 可自行复算。</div>' % len(tail)
+        )
+    elif mh.get("samples"):
+        trend_html = (
+            '<div class="note">历史样本目前只有今日 1 天：从第 2 个交易日起展示近 60 个样本的'
+            '中位 PE / PB / ERP 与上涨占比轨迹；满 %d 个交易日后启用估值分位与估值因子。'
+            '<a href="data/market_history.jsonl">下载历史样本 JSONL</a>。</div>' % need
+        )
+    else:
+        trend_html = ""
+    if pe_pct.get("available"):
+        pct_trigger = (f"全 A 中位 PE 处于 {pe_pct['n']} 个交易日样本的第 {pe_pct['value']:.1f} 分位："
+                       "分位 ≥80 时估值因子得分 ≥80、≤20 时 ≤20（权重 15%，分位越高表示相对历史越高）。")
+    else:
+        pct_trigger = (f"全 A 中位 PE 历史分位需要 {need} 个交易日样本：当前 {hist} 天、还差 {remaining} 天；"
+                       "达到之前页面不给分位，估值因子不参与状态分（权重按可用因子归一化）。")
     return f"""
 {head(PANELS[2])}
 {data_health(snap)}
 {verdict(f"中位 PE {num(v.get('pe_median'))} · ERP {erp_text}", judge +
-    f"；破净率 {below}，10Y 国债 {num(y['curve'].get('cn_10y')) if y.get('available') else '—'}%。")}
+    f"；破净率 {below}，10Y 国债 {num(y['curve'].get('cn_10y')) if y.get('available') else '—'}%{pe_note}。")}
 <h2><em>水平</em>估值水平</h2>
 {kv([
     ("全 A 中位 PE", num(v.get("pe_median")), f"有效样本 {v.get('pe_n', 0):,} 只"),
     ("全 A 中位 PB", num(v.get("pb_median")), f"有效样本 {v.get('pb_n', 0):,} 只"),
     ("破净率", f"{v['below_book_ratio']:.1f}%" if v.get("below_book_ratio") is not None else "—",
      "PB<1 占比"),
-    ("历史分位", "—", pe_pct),
+    ("历史样本", f"{hist} / {need} 天", progress),
 ])}
+<h2><em>分位</em>自建历史样本中的位置</h2>
+{kv([
+    ("PE 历史分位", pe_pct_text, pe_pct_sub),
+    ("PB 历史分位", pb_pct_text, pb_pct_sub),
+    ("ERP 历史分位", erp_pct_text, erp_pct_sub),
+    ("分位口径", "全样本百分位", "等值按半位计；样本不足 %d 天不给分位" % need),
+])}
+{trend_html}
 <h2><em>股债</em>相对溢价（ERP）</h2>
 <div class="scroll"><table>
 <thead><tr><th>项目</th><th>数值</th><th>说明</th></tr></thead>
@@ -393,14 +514,14 @@ def panel_valuation(snap: dict) -> str:
 {triggers([
     "ERP 升破 <b>2.5%</b>：盈利收益率相对 10Y 国债的溢价升至本页高位阈值（≥ 2.5%）以上。",
     "ERP 跌破 <b>0%</b>：盈利收益率低于 10Y 国债收益率，相对溢价为负。",
-    f"全 A 中位 PE 历史分位需要 {config.MIN_PERCENTILE_SAMPLES} 个交易日的快照积累；"
-    f"当前只有 {hist} 天，所以这里不给分位——不给比给一个假的强。",
+    pct_trigger,
     "破净率超过 15% 且中位 PB < 1.5：绝对估值达到本页设定的低位观察阈值。",
 ])}
 {limits([
     "中位 PE 用逐票 PE(TTM) 中位数，与指数加权 PE 差别很大（小盘股多时中位数更高）。",
     "PE 为负（亏损）的个股被剔除，因此中位 PE 不包含亏损公司的估值信息。",
-    'ERP 的分位需要历史序列，本版尚未积累到可用长度，页面明确显示「样本不足」而不是编一个数。',
+    "历史分位来自本项目每日收盘后自建的历史样本（data/market_history.jsonl），不是指数公司或交易所发布的历史序列；"
+    "分位按全部已积累样本计算（等值按半位计），样本区间较短时分位的统计含义有限。",
     "10Y 国债取东财中债口径，与中债登官方曲线在个位数 bp 上可能有差异。",
 ])}"""
 
@@ -633,8 +754,9 @@ def panel_etf(snap: dict) -> str:
                   % esc(etf.get("prev_date") or "上一交易日"))
     else:
         judge = "首日快照，明日起可算净流入"
-        detail = ("净流入 = Δ份额 × 收盘价，需要相邻两个交易日的份额。本次已把份额写入 "
-                  "data/market_history.jsonl，下一交易日自动出现环比。")
+        detail = ("净流入 = Δ份额 × 收盘价，需要相邻两个交易日的份额。本次已把份额写入历史样本 "
+                  "market_history.jsonl（线上由 GitHub Actions 持久化到独立分支 market-history），"
+                  "下一交易日自动出现环比。")
     body_rows = ""
     for r in rows:
         inflow_cell = ("—" if r.get("inflow_yi") is None
@@ -670,7 +792,7 @@ def panel_etf(snap: dict) -> str:
     "沪深300 ETF 净申购而中证1000 ETF 净赎回：不同宽基份额变动方向分化（不构成风格切换判断）。",
 ])}
 {limits([
-    "净流入需要相邻两日份额；本项目从接入日起逐日积累，首日只能给份额与规模。",
+    "净流入需要相邻两日份额；本项目从接入日起逐日积累（线上历史样本持久化在 market-history 分支），首日只能给份额与规模。",
     "份额为总份额，未剔除份额折算（如 1 拆 N）造成的跳变；遇到折算日会出现假流入，需人工核对。",
     "ETF 池只覆盖 10 只核心宽基，不含行业/主题 ETF，因此不能代表全市场 ETF 资金。",
     "份额为东财实时字段，收盘后取当日最终值；盘中取到的是盘中值，不适合与昨日收盘份额直接相减。",
@@ -786,7 +908,33 @@ def panel_watch(snap: dict) -> str:
 
 
 # ------------------------------------------------------------------ 目录
-def render_index(snap: dict) -> str:
+INDEX_DESCRIPTION = (
+    "stockintel 市场实验室：A 股八个面板（市场状态与宽度、行业轮动、估值与股债性价比、"
+    "利率与流动性、跨资产与商品、策略验证、宽基 ETF 资金流、明日观察），全部数字标注来源与数据时间，"
+    "缺失显式留白；提供本次快照 JSON 与历史样本 JSONL 下载。"
+)
+
+
+def _publish_data(snapshot_path: Path, out: Path) -> dict:
+    """把本次快照与历史样本复制到站点 data/ 下，供下载与复核。"""
+    data_dir = out / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    info: dict = {}
+    target = data_dir / "market_snapshot.json"
+    shutil.copyfile(snapshot_path, target)
+    info["snapshot"] = {"href": "data/market_snapshot.json", "name": target.name,
+                        "kb": round(target.stat().st_size / 1024, 1)}
+    hist_src = snapshot_path.parent / hist.FILENAME
+    if hist_src.is_file():
+        htarget = data_dir / hist.FILENAME
+        shutil.copyfile(hist_src, htarget)
+        rows = sum(1 for line in htarget.read_text(encoding="utf-8").splitlines() if line.strip())
+        info["history"] = {"href": "data/" + hist.FILENAME, "name": hist.FILENAME,
+                           "rows": rows, "kb": round(htarget.stat().st_size / 1024, 1)}
+    return info
+
+
+def render_index(snap: dict, downloads: dict | None = None) -> str:
     cards = []
     for p in PANELS:
         cards.append(f"""<a class="pcard" href="{p['id']}.html">
@@ -794,6 +942,27 @@ def render_index(snap: dict) -> str:
   <p>{esc(p['sub'])}</p>
   <div class="meta">{esc(p['framework'])}</div></a>""")
     cov = snap["coverage"]
+    mh = snap.get("market_history") or {}
+    hist_samples = mh.get("samples", snap.get("history_samples", 1))
+    need = mh.get("need", config.MIN_PERCENTILE_SAMPLES)
+    pe_pct = (mh.get("percentiles") or {}).get("pe_median") or {}
+    ready = bool(pe_pct.get("available")) if mh else False
+    downloads = downloads or {}
+    dl_items = []
+    snap_dl = downloads.get("snapshot")
+    if snap_dl:
+        dl_items.append(
+            f'<li><a href="{esc(snap_dl["href"])}" download>本次快照 JSON</a>'
+            f'（{esc(snap_dl["name"])}，{snap_dl["kb"]:.1f} KB）：页面全部数字的唯一事实源，可下载后自行复算。</li>')
+    hist_dl = downloads.get("history")
+    if hist_dl:
+        dl_items.append(
+            f'<li><a href="{esc(hist_dl["href"])}" download>历史样本 JSONL</a>'
+            f'（{esc(hist_dl["name"])}，{hist_dl.get("rows", 0)} 条，{hist_dl["kb"]:.1f} KB）：'
+            '每个交易日一行，用于估值分位、ETF 份额环比与后续复核。</li>')
+    if not dl_items:
+        dl_items.append('<li>本次构建未发布数据文件；运行 <code>python -m market.build_site</code> '
+                        '会在站点 <code>data/</code> 目录下生成快照与历史样本。</li>')
     body = f"""
 <div class="panel-head">
   <div class="no">STOCKINTEL · MARKET LAB</div>
@@ -805,7 +974,8 @@ def render_index(snap: dict) -> str:
     ("数据源", f"{cov['sources_ok']}/{cov['sources_total']}", "本次采集逐条可查"),
     ("逐票样本", f"{cov['all_a_rows']:,} 只", "全 A 快照"),
     ("因子覆盖", f"{snap['regime']['coverage']:.0%}", "缺失因子不参与打分"),
-    ("页面体积", "约 40 KB", "零 JS、零外部请求"),
+    ("历史样本", f"{hist_samples} / {need} 天",
+     "估值分位与估值因子已启用" if ready else "估值分位需 ≥%d 个交易日" % need),
 ])}
 <h2><em>面板</em>按研究框架组织</h2>
 <div class="cards-index">{''.join(cards)}</div>
@@ -815,11 +985,14 @@ def render_index(snap: dict) -> str:
 <li><b>再看因子</b>：读数由哪几个因子加权得出、权重多少、哪个因子这次没参与。</li>
 <li><b>然后看观察阈值</b>：哪些数字跨过具体阈值会让页面状态描述改变，不预测方向。</li>
 <li><b>最后看口径与局限</b>：每个面板都列出这些数字哪里可能不准，不把不确定性藏起来。</li>
-<li><b>需要原始数据</b>：全站由一份 <code>data/market_*.json</code> 生成，可下载后自行复算。</li>
+<li><b>需要原始数据</b>：全站由一份快照 JSON 生成，见下方「开放数据」下载，可自行复算。</li>
 </ol></div>
+<h2><em>开放数据</em>下载与复核</h2>
+<div class="trigger"><ul style="margin:6px 0 0;padding-left:20px;font-size:13.5px">{''.join(dl_items)}</ul>
+<div class="note">站点全部页面零 JS、零外部请求；历史样本在本机写入 <code>data/market_history.jsonl</code>，
+线上由 GitHub Actions 持久化到独立分支 <code>market-history</code>，再随站点发布。</div></div>
 """
-    return page("市场实验室 · stockintel", body, active="")
-
+    return page("市场实验室 · stockintel", body, active="", description=INDEX_DESCRIPTION)
 
 
 # ------------------------------------------------------------------ 构建
@@ -830,6 +1003,7 @@ def build(snapshot_path: str | Path, out_dir: str | Path | None = None) -> list[
     CURRENT.update(snap)
     out = Path(out_dir) if out_dir else snapshot_path.parent / "site"
     out.mkdir(parents=True, exist_ok=True)
+    downloads = _publish_data(snapshot_path, out)
     renderers = {
         "breadth": panel_breadth, "rotation": panel_rotation, "valuation": panel_valuation,
         "rates": panel_rates, "cross": panel_cross, "backtest": panel_backtest,
@@ -838,13 +1012,18 @@ def build(snapshot_path: str | Path, out_dir: str | Path | None = None) -> list[
     written = []
     for p in PANELS:
         body = renderers[p["id"]](snap)
-        html_text = page("%s · 市场实验室" % p["title"], body, active=p["id"])
+        html_text = page("%s · stockintel 市场实验室" % p["title"], body, active=p["id"],
+                         description="%s：%s" % (p["title"], p["sub"]))
         path = out / f"{p['id']}.html"
         path.write_text(html_text, encoding="utf-8")
         written.append(path)
     index_path = out / "index.html"
-    index_path.write_text(render_index(snap), encoding="utf-8")
+    index_path.write_text(render_index(snap, downloads), encoding="utf-8")
     written.append(index_path)
+    for key in ("snapshot", "history"):
+        item = downloads.get(key)
+        if item:
+            written.append(out / item["href"])
     # 交互式 K 线页(依赖 market/web 下安装的 Vela;缺失时只跳过图表库文件)
     from . import chart_page
     written.extend(chart_page.build(snapshot_path, out))
