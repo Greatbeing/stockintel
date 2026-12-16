@@ -25,22 +25,25 @@ VELA_JS = (Path(__file__).resolve().parent / "web" / "node_modules"
            / "@luxalgo" / "vela" / "dist" / "vela.global.min.js")
 
 PAGE_CSS = """
-#chart{height:520px;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.chart-note{color:var(--sub);font-size:12.5px;margin-top:10px}
-.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:14px 0}
-.toolbar .grp{display:flex;gap:4px;background:var(--card);border:1px solid var(--line);
-  border-radius:9px;padding:3px}
-.toolbar button{font:inherit;font-size:13px;padding:5px 11px;border-radius:7px;cursor:pointer;
+#chart{height:520px;background:var(--card);border:1px solid var(--line);
+  border-radius:var(--radius);overflow:hidden;margin-top:4px}
+.chart-note{color:var(--sub);font-size:12.5px;margin-top:10px;line-height:1.75}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:18px 0 12px}
+.toolbar .grp{display:flex;gap:2px;background:var(--card);border:1px solid var(--line);
+  border-radius:var(--radius);padding:3px}
+.toolbar button{font:inherit;font-size:12.5px;padding:6px 11px;border-radius:3px;cursor:pointer;
   border:1px solid transparent;background:transparent;color:var(--sub)}
-.toolbar button.on{background:rgba(29,63,102,.12);color:var(--ink);font-weight:600}
+.toolbar button:hover{color:var(--ink)}
+.toolbar button.on{background:rgba(154,116,52,.14);color:var(--ink);font-weight:650}
 .toolbar .live{border:1px solid var(--line);background:var(--card);color:var(--sub)}
 .toolbar .live.on{border-color:var(--ok);color:var(--ok);font-weight:600}
-.toolbar .hint{color:var(--sub);font-size:12.5px}
-.kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0}
+.toolbar .hint{color:var(--sub);font-size:12px}
+.kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:18px 0}
 @media(max-width:820px){.kpi-row{grid-template-columns:repeat(2,1fr)}}
-.kpi-row div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
-.kpi-row .k{font-size:12px;color:var(--sub)}
-.kpi-row .v{font-size:20px;font-weight:700;margin-top:2px}
+.kpi-row div{border-top:1px solid var(--ink);padding:12px 2px 0}
+.kpi-row .k{font-size:10.5px;color:var(--sub);letter-spacing:.14em;text-transform:uppercase}
+.kpi-row .v{font-family:var(--serif);font-size:26px;font-weight:600;margin-top:4px;
+  line-height:1.2}
 #vela-status.err{color:var(--bad)}
 """
 
@@ -162,18 +165,46 @@ def shell(title: str, body: str, snap: dict, active: str = "chart") -> str:
         f'<a class="nav{" on" if p["id"] == active else ""}" href="{p["id"]}.html">'
         f'<b>{p["no"]}</b>{esc(p["title"])}</a>'
         for p in PANELS)
+    nav += (f'<a class="nav extra{" on" if active == "chart" else ""}" href="chart.html">K 线</a>'
+            f'<a class="nav extra{" on" if active == "about" else ""}" href="about.html">关于</a>')
+    trade_date = esc(snap.get("trade_date") or "—")
+    generated = esc(snap.get("generated_at") or "—")
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231d3f66'/%3E%3Cpath d='M3 11l3-4 3 2 4-6' stroke='%23fff' fill='none' stroke-width='1.6'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#1c3b57">
+<link rel="alternate" type="application/rss+xml" title="stockintel 市场实验室订阅源" href="feed.xml">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%231c3b57'/%3E%3Cpath d='M6 22l6-8 5 4 7-11' stroke='%23e0c18c' fill='none' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <title>{esc(title)}</title><style>{CSS}{EXTRA_CSS}{PAGE_CSS}</style></head>
-<body><div class="wrap">
-<nav class="topnav"><a class="home" href="index.html">stockintel · 市场实验室</a>{nav}
-<a class="nav chart on" href="chart.html">K 线</a></nav>
+<body><a class="skip" href="#main">跳到正文</a><div class="wrap" id="main">
+<nav class="topnav" aria-label="站点导航">
+  <a class="home" href="index.html"><span class="mark">stockintel</span><i>市场实验室</i></a>
+  {nav}
+</nav>
 {body}
 <footer>
-  由 stockintel.market 生成 · 数据日 <b>{esc(snap['trade_date'])}</b> ·
-  {esc(config.DISCLAIMER)}
+  <div class="foot-grid">
+    <div class="foot-brand">
+      <div class="fb">stockintel · 市场实验室</div>
+      <p>{esc(config.DISCLAIMER)}</p>
+    </div>
+    <div class="foot-col">
+      <div class="fh">数据</div>
+      <a href="data/market_snapshot.json" download>本次快照 JSON</a>
+      <a href="data/market_history.csv" download>历史样本 CSV</a>
+      <a href="data/README.md" download>数据说明与校验</a>
+      <a href="feed.xml">RSS 订阅</a>
+    </div>
+    <div class="foot-col">
+      <div class="fh">站点</div>
+      <a href="about.html">关于这个实验室</a>
+      <a href="https://github.com/Greatbeing/stockintel">GitHub 仓库</a>
+      <a href="chart.html">交互 K 线</a>
+      <a href="sitemap.xml">站点地图</a>
+    </div>
+  </div>
+  <div class="colophon">数据日 <b>{trade_date}</b> · 生成 <b>{generated}</b> ·
+    由 stockintel.market 从一份快照静态生成 · 零外部请求</div>
 </footer></div></body></html>"""
 
 

@@ -370,8 +370,10 @@ class TestRender(unittest.TestCase):
             names = {f.name for f in files}
             self.assertIn("watch.html", names)
             self.assertIn("index.html", names)
+            self.assertIn("about.html", names)
             index = (Path(tmp) / "site" / "index.html").read_text(encoding="utf-8")
             self.assertIn('href="watch.html"', index)
+            self.assertIn('href="about.html"', index)
             self.assertIn("八个面板", index)
 
     def test_render_uses_explicit_source_labels(self):
@@ -490,6 +492,35 @@ class TestRender(unittest.TestCase):
             self.assertIn('rel="alternate" type="application/rss+xml"', page)
             self.assertIn('class="skip"', page)
             self.assertIn("@media print", page)
+
+    def test_site_about_page_links_site_and_repo(self):
+        import tempfile
+        from pathlib import Path
+        from market import build_site
+        snap = self._snapshot()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "market_20261211.json"
+            src.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+            out = Path(tmp) / "site"
+            build_site.build(src, out)
+            about = (out / "about.html").read_text(encoding="utf-8")
+            self.assertIn("本站永久地址", about)
+            self.assertIn("https://greatbeing.github.io/stockintel/", about)
+            self.assertIn("https://github.com/Greatbeing/stockintel", about)
+            self.assertIn("开放数据说明", about)
+            self.assertIn("关于这个实验室", about)
+            self.assertNotIn("<script", about)
+            self.assertNotIn("@import", about)
+            sitemap = (out / "sitemap.xml").read_text(encoding="utf-8")
+            self.assertIn("about.html", sitemap)
+            for name in ("breadth.html", "chart.html"):
+                page = (out / name).read_text(encoding="utf-8")
+                self.assertIn('href="about.html"', page)
+                self.assertIn("关于这个实验室", page)          # 页脚入口
+            index = (out / "index.html").read_text(encoding="utf-8")
+            self.assertIn('class="masthead"', index)
+            self.assertIn('class="index-list"', index)
+            self.assertIn('class="files"', index)
 
 
 class TestHistory(unittest.TestCase):

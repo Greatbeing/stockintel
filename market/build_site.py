@@ -85,12 +85,22 @@ DEFAULT_DESCRIPTION = (
 
 
 # ------------------------------------------------------------------ 公共块
-def page(title: str, body: str, active: str = "", description: str = "") -> str:
+ABOUT = {"id": "about", "no": "09", "title": "关于"}
+NAV_EXTRA = [("chart", "K 线"), ("about", ABOUT["title"])]
+
+
+def page(title: str, body: str, active: str = "", description: str = "",
+         extra_css: str = "") -> str:
     nav = "".join(
         f'<a class="nav{" on" if p["id"] == active else ""}" href="{p["id"]}.html">'
         f'<b>{p["no"]}</b>{esc(p["title"])}</a>'
         for p in PANELS)
+    nav += "".join(
+        f'<a class="nav extra{" on" if pid == active else ""}" href="{pid}.html">{esc(label)}</a>'
+        for pid, label in NAV_EXTRA)
     desc = description or DEFAULT_DESCRIPTION
+    trade_date = esc(CURRENT.get("trade_date") or "—")
+    generated = esc(CURRENT.get("generated_at") or "—")
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -98,67 +108,224 @@ def page(title: str, body: str, active: str = "", description: str = "") -> str:
 <meta property="og:title" content="{esc(title)}">
 <meta property="og:description" content="{esc(desc)}">
 <meta property="og:type" content="website">
-<meta name="theme-color" content="#1d3f66">
+<meta name="theme-color" content="#1c3b57">
 <link rel="alternate" type="application/rss+xml" title="stockintel 市场实验室订阅源" href="feed.xml">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231d3f66'/%3E%3Cpath d='M3 11l3-4 3 2 4-6' stroke='%23fff' fill='none' stroke-width='1.6'/%3E%3C/svg%3E">
-<title>{esc(title)}</title><style>{CSS}{EXTRA_CSS}</style></head>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%231c3b57'/%3E%3Cpath d='M6 22l6-8 5 4 7-11' stroke='%23e0c18c' fill='none' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<title>{esc(title)}</title><style>{CSS}{EXTRA_CSS}{extra_css}</style></head>
 <body><a class="skip" href="#main">跳到正文</a><div class="wrap" id="main">
-<nav class="topnav"><a class="home" href="index.html">stockintel · 市场实验室</a>{nav}
-<a class="nav chart" href="chart.html">K 线</a>
+<nav class="topnav" aria-label="站点导航">
+  <a class="home" href="index.html"><span class="mark">stockintel</span><i>市场实验室</i></a>
+  {nav}
 </nav>
 {body}
 <footer>
-  由 stockintel.market 生成 · 数据日 <b>{esc(CURRENT.get('trade_date') or '—')}</b> ·
-  {esc(config.DISCLAIMER)}
+  <div class="foot-grid">
+    <div class="foot-brand">
+      <div class="fb">stockintel · 市场实验室</div>
+      <p>{esc(config.DISCLAIMER)}</p>
+    </div>
+    <div class="foot-col">
+      <div class="fh">数据</div>
+      <a href="data/market_snapshot.json" download>本次快照 JSON</a>
+      <a href="data/market_history.csv" download>历史样本 CSV</a>
+      <a href="data/README.md" download>数据说明与校验</a>
+      <a href="feed.xml">RSS 订阅</a>
+    </div>
+    <div class="foot-col">
+      <div class="fh">站点</div>
+      <a href="about.html">关于这个实验室</a>
+      <a href="https://github.com/Greatbeing/stockintel">GitHub 仓库</a>
+      <a href="chart.html">交互 K 线</a>
+      <a href="sitemap.xml">站点地图</a>
+    </div>
+  </div>
+  <div class="colophon">数据日 <b>{trade_date}</b> · 生成 <b>{generated}</b> ·
+    由 stockintel.market 从一份快照静态生成 · 零外部请求</div>
 </footer></div></body></html>"""
 
 
 EXTRA_CSS = """
-.topnav{display:flex;gap:4px;flex-wrap:wrap;align-items:center;padding:14px 0;
-  border-bottom:1px solid var(--line);margin-bottom:6px}
-.topnav .home{font-weight:700;margin-right:10px;text-decoration:none;color:var(--ink);font-size:16px}
-.topnav a.nav{display:flex;gap:6px;align-items:center;padding:6px 10px;border-radius:8px;
-  text-decoration:none;color:var(--sub);font-size:13.5px;border:1px solid transparent}
-.topnav a.nav b{font-size:11px;opacity:.6;font-weight:600}
-.topnav a.nav:hover{background:rgba(127,127,127,.08)}
-.topnav a.nav.on{background:var(--card);border-color:var(--line);color:var(--ink);font-weight:600}
-.panel-head{padding:22px 0 6px}
-.panel-head .no{color:var(--accent);font-size:13px;letter-spacing:3px;font-weight:600}
-.panel-head h1{font-size:30px;margin:6px 0 4px}
-.panel-head .sub{color:var(--sub);font-size:14.5px}
-.panel-head .qt{margin-top:10px;font-size:12.5px;color:var(--sub);
-  border-left:3px solid var(--line);padding-left:10px}
-.verdict{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--accent);
-  border-radius:10px;padding:16px 18px;margin:16px 0}
-.verdict .big{font-size:22px;font-weight:700;margin-bottom:6px}
-.verdict p{margin:6px 0 0;color:var(--sub);font-size:14px}
-.trigger{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 18px}
-.trigger ol{margin:6px 0 0;padding-left:20px;font-size:13.5px}
-.trigger li{margin:6px 0;color:var(--sub)}
+/* ---------------- 导航 ---------------- */
+.topnav{position:sticky;top:0;z-index:30;display:flex;align-items:center;flex-wrap:wrap;
+  gap:0 1px;padding:7px 0;background:var(--nav-bg);backdrop-filter:saturate(1.4) blur(12px);
+  border-bottom:1px solid var(--line)}
+@media(max-width:960px){.topnav{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .topnav::-webkit-scrollbar{display:none}}
+.topnav .home{display:flex;align-items:baseline;gap:7px;margin-right:10px;white-space:nowrap;
+  color:var(--ink);background:none;padding-right:10px;border-right:1px solid var(--line)}
+.topnav .home .mark{font-weight:750;letter-spacing:.01em;font-size:15px}
+.topnav .home i{font-style:normal;color:var(--sub);font-size:11.5px;letter-spacing:.08em}
+.topnav a.nav{display:flex;align-items:baseline;gap:4px;padding:6px 6px;white-space:nowrap;
+  color:var(--sub);font-size:12px;background:none;border-bottom:2px solid transparent}
+.topnav a.nav b{font-family:var(--mono);font-size:9px;color:var(--brass);font-weight:600}
+.topnav a.nav:hover{color:var(--ink)}
+.topnav a.nav.on{color:var(--ink);font-weight:650;border-bottom-color:var(--brass)}
+.topnav a.nav.extra{color:var(--ink-2)}
+
+/* ---------------- 页头 ---------------- */
+.panel-head{position:relative;padding:44px 0 20px;border-bottom:1px solid var(--line)}
+.panel-head .no{color:var(--brass);font-size:10.5px;letter-spacing:.24em;font-weight:700;
+  text-transform:uppercase}
+.panel-head h1{font-size:clamp(32px,4.4vw,46px);line-height:1.12;margin:10px 0 10px;
+  font-weight:750;letter-spacing:-.015em;text-wrap:balance}
+.panel-head .sub{color:var(--ink-2);font-size:15.5px;max-width:72ch;line-height:1.7}
+.panel-head .qt{margin-top:14px;font-size:12px;color:var(--sub);
+  border-left:2px solid var(--brass);padding-left:12px;letter-spacing:.01em}
+.panel-head .ghost{position:absolute;right:-6px;top:26px;font-family:var(--serif);
+  font-size:132px;line-height:1;font-weight:600;color:var(--ink);opacity:.055;
+  letter-spacing:-.05em;pointer-events:none;user-select:none}
+@media(max-width:720px){.panel-head .ghost{font-size:88px;top:34px}}
+@media(max-width:560px){.panel-head .ghost{display:none}}
+
+/* ---------------- 结论 / 清单 ---------------- */
+.verdict{position:relative;margin:26px 0;padding:24px 30px 24px 32px;
+  background:linear-gradient(180deg,var(--card),var(--paper-2));
+  border:1px solid var(--line);border-radius:var(--radius)}
+.verdict::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;
+  background:linear-gradient(180deg,var(--brass),var(--accent))}
+.verdict .big{font-family:var(--serif);font-size:clamp(22px,2.6vw,29px);font-weight:600;
+  line-height:1.35;letter-spacing:-.01em;margin-bottom:8px}
+.verdict p{margin:0;color:var(--sub);font-size:13.5px;line-height:1.8;max-width:88ch}
+.trigger{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+  padding:18px 22px}
+.trigger ol,.trigger ul{margin:0;padding-left:20px;font-size:13.5px;line-height:1.8}
+.trigger li{margin:7px 0;color:var(--ink-2)}
+.trigger li::marker{color:var(--brass);font-family:var(--mono);font-size:12px}
 .trigger li b{color:var(--ink)}
-.cards-index{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
-@media(max-width:900px){.cards-index{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:560px){.cards-index{grid-template-columns:1fr}}
-.pcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;
-  text-decoration:none;color:inherit;display:block}
-.pcard:hover{border-color:var(--accent)}
-.pcard .no{color:var(--accent);font-size:12px;letter-spacing:2px;font-weight:600}
-.pcard h3{margin:6px 0 6px;font-size:19px}
-.pcard p{margin:0;color:var(--sub);font-size:13.5px}
-.pcard .meta{margin-top:10px;font-size:12px;color:var(--sub);border-top:1px solid var(--line);padding-top:8px}
-.kv{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+
+/* ---------------- 目录页 ---------------- */
+.masthead{padding:64px 0 30px;border-bottom:3px double var(--line);position:relative}
+.masthead .kicker{color:var(--brass);font-size:10.5px;letter-spacing:.3em;font-weight:700;
+  text-transform:uppercase}
+.masthead h1{font-size:clamp(44px,7.2vw,86px);line-height:.98;margin:16px 0 18px;
+  font-weight:750;letter-spacing:-.03em}
+.masthead .deck{font-size:17px;line-height:1.75;color:var(--ink-2);max-width:62ch;margin:0}
+.masthead .stamp{position:absolute;right:0;top:56px;text-align:right;color:var(--sub);
+  font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;line-height:2}
+.masthead .stamp b{display:block;font-family:var(--serif);font-size:26px;letter-spacing:0;
+  color:var(--ink);font-weight:600;text-transform:none}
+@media(max-width:760px){.masthead .stamp{position:static;text-align:left;margin-top:18px}}
+.ledger{display:grid;grid-template-columns:repeat(4,1fr);margin:30px 0 6px}
+.ledger .cell{padding:2px 24px;border-left:1px solid var(--line)}
+.ledger .cell:first-child{border-left:0;padding-left:0}
+.ledger .k{font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--sub)}
+.ledger .v{font-family:var(--serif);font-size:clamp(28px,3.2vw,38px);line-height:1.15;
+  font-weight:600;margin-top:8px;letter-spacing:-.01em}
+.ledger .s{font-size:12px;color:var(--sub);margin-top:4px;line-height:1.5}
+@media(max-width:760px){.ledger{grid-template-columns:1fr 1fr;row-gap:22px}
+  .ledger .cell:nth-child(odd){border-left:0;padding-left:0}}
+.index-list{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+.index-list li a{display:grid;grid-template-columns:52px 1fr auto;gap:20px;align-items:start;
+  padding:22px 6px;border-bottom:1px solid var(--line);color:inherit;background:none;
+  transition:background .2s ease,padding-left .2s ease}
+.index-list li a:hover{background:linear-gradient(90deg,rgba(154,116,52,.07),transparent 70%);
+  padding-left:14px}
+.index-list .no{font-family:var(--serif);font-size:17px;color:var(--brass);line-height:1.5}
+.index-list h3{margin:0 0 6px;font-size:22px;font-weight:650;letter-spacing:-.01em;
+  transition:color .2s ease}
+.index-list a:hover h3{color:var(--accent)}
+.index-list p{margin:0;color:var(--sub);font-size:13.5px;line-height:1.7;max-width:74ch}
+.index-list .fw{margin-top:9px;font-size:11.5px;color:var(--sub);letter-spacing:.02em;
+  padding-top:9px;border-top:1px dotted var(--line)}
+.index-list .arrow{font-family:var(--serif);font-size:22px;color:var(--brass);
+  transition:transform .2s ease;line-height:1.3}
+.index-list a:hover .arrow{transform:translateX(7px)}
+
+/* ---------------- 文件清单 ---------------- */
+.files{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+.files li{display:grid;grid-template-columns:1fr auto;gap:4px 14px;padding:15px 4px;
+  border-bottom:1px solid var(--line);align-items:baseline}
+.files .name{font-weight:600;font-size:14px}
+.files .size{font-family:var(--mono);font-size:11.5px;color:var(--sub);white-space:nowrap}
+.files .desc{grid-column:1/-1;color:var(--sub);font-size:12.5px;line-height:1.65}
+.files a{background:none}
+
+/* ---------------- 指标与轨迹 ---------------- */
+.kv{display:grid;grid-template-columns:repeat(4,1fr);gap:18px 22px}
 @media(max-width:900px){.kv{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:560px){.kv{grid-template-columns:1fr}}
-.kv .item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
-.kv .item .k{font-size:12px;color:var(--sub)}
-.kv .item .v{font-size:22px;font-weight:700;margin-top:2px}
-.kv .item .s{font-size:12px;color:var(--sub);margin-top:2px}
-.kv .item .spark{margin:6px 0 4px;max-width:100%;height:auto}
-.progress{height:6px;border-radius:3px;background:var(--bar);overflow:hidden;margin-top:6px}
-.progress i{display:block;height:100%;background:var(--accent)}
-.skip{position:absolute;left:-9999px;top:8px;z-index:9;background:var(--card);color:var(--ink);
-  border:1px solid var(--accent);border-radius:8px;padding:8px 12px;text-decoration:none}
-.skip:focus{left:8px}
+.kv .item{border-top:1px solid var(--ink);padding:12px 2px 0;background:transparent}
+.kv .item .k{font-size:10.5px;color:var(--sub);letter-spacing:.14em;text-transform:uppercase}
+.kv .item .v{font-family:var(--serif);font-size:27px;font-weight:600;margin-top:6px;
+  line-height:1.2;letter-spacing:-.01em}
+.kv .item .s{font-size:12px;color:var(--sub);margin-top:4px;line-height:1.6}
+.kv .item .spark{margin:8px 0 4px;max-width:100%;height:auto}
+.progress{height:5px;border-radius:99px;background:var(--bar);overflow:hidden;margin:8px 0 5px}
+.progress i{display:block;height:100%;border-radius:99px;
+  background:linear-gradient(90deg,var(--accent),var(--brass))}
+.skip{position:absolute;left:-9999px;top:8px;z-index:99;background:var(--card);color:var(--ink);
+  border:1px solid var(--brass);border-radius:3px;padding:9px 14px;text-decoration:none}
+.skip:focus{left:12px}
+
+/* ---------------- 页脚 ---------------- */
+footer .foot-grid{display:grid;grid-template-columns:2fr 1fr 1fr;gap:28px}
+@media(max-width:760px){footer .foot-grid{grid-template-columns:1fr;gap:18px}}
+footer .foot-brand .fb{font-weight:700;color:var(--ink);font-size:14px;letter-spacing:.01em}
+footer .foot-brand p{margin:8px 0 0;max-width:46ch;line-height:1.8}
+footer .foot-col{display:flex;flex-direction:column;gap:4px;font-size:12.5px}
+footer .foot-col .fh{font-size:10.5px;letter-spacing:.18em;text-transform:uppercase;
+  color:var(--brass);margin-bottom:6px}
+footer .foot-col a{color:var(--sub);background:none}
+footer .foot-col a:hover{color:var(--ink)}
+footer .colophon{margin-top:26px;padding-top:14px;border-top:1px solid var(--line-2);
+  font-size:11.5px;color:var(--sub);letter-spacing:.01em}
+footer .colophon b{color:var(--ink);font-weight:600}
+
+/* ---------------- 关于页 ---------------- */
+.about-grid{display:grid;grid-template-columns:1.15fr .85fr;gap:40px;align-items:start}
+@media(max-width:860px){.about-grid{grid-template-columns:1fr;gap:24px}}
+.about-grid .prose p{margin:0 0 14px;color:var(--ink-2);font-size:14.5px;line-height:1.85;
+  max-width:64ch}
+.about-grid .prose strong{color:var(--ink)}
+.about-card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+  padding:22px 24px}
+.about-card h3{margin:0 0 10px;font-size:12px;letter-spacing:.18em;text-transform:uppercase;
+  color:var(--brass);font-weight:700}
+.about-card .linklist{display:flex;flex-direction:column;gap:2px}
+.about-card .linklist a{display:flex;justify-content:space-between;align-items:baseline;
+  padding:10px 0;border-bottom:1px solid var(--line-2);color:var(--ink);background:none;
+  font-size:14px}
+.about-card .linklist a:last-child{border-bottom:0}
+.about-card .linklist a span{color:var(--sub);font-size:11.5px;font-family:var(--mono)}
+.about-card .linklist a:hover{color:var(--accent)}
+.about-facts{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:8px}
+@media(max-width:760px){.about-facts{grid-template-columns:1fr}}
+.about-facts .fact{border-top:1px solid var(--ink);padding-top:12px}
+.about-facts .fact b{display:block;font-family:var(--serif);font-size:24px;font-weight:600}
+.about-facts .fact span{color:var(--sub);font-size:12.5px}
+.about-site{display:block;margin:6px 0 22px;padding:18px 20px;background:var(--card);
+  border:1px solid var(--line);border-left:3px solid var(--brass);border-radius:var(--radius);
+  background-image:none}
+.about-site .k{font-size:10.5px;letter-spacing:.18em;text-transform:uppercase;color:var(--brass);
+  font-weight:700}
+.about-site .url{display:block;margin-top:6px;font-family:var(--serif);font-size:20px;
+  color:var(--ink);letter-spacing:-.01em;word-break:break-all}
+.about-site .url:hover{color:var(--accent)}
+.about-card .linklist a::after{content:"↗";color:var(--brass);font-size:12px;margin-left:8px}
+.about-card .linklist a span{margin-left:auto;padding-left:10px}
+
+/* ---------------- 读法 ---------------- */
+.howto{display:grid;grid-template-columns:repeat(4,1fr);gap:0;
+  border-top:1px solid var(--ink);border-bottom:1px solid var(--line)}
+.howto .step{padding:18px 22px 20px;border-left:1px solid var(--line)}
+.howto .step:first-child{border-left:0;padding-left:0}
+.howto .sn{display:block;font-family:var(--serif);font-size:13px;color:var(--brass);
+  letter-spacing:.06em;margin-bottom:8px}
+.howto b{display:block;font-size:15px;font-weight:650;margin-bottom:6px}
+.howto p{margin:0;color:var(--sub);font-size:12.5px;line-height:1.75}
+@media(max-width:900px){.howto{grid-template-columns:1fr 1fr}
+  .howto .step:nth-child(odd){border-left:0;padding-left:0}
+  .howto .step:nth-child(n+3){border-top:1px solid var(--line)}}
+@media(max-width:560px){.howto{grid-template-columns:1fr}
+  .howto .step{border-left:0;padding-left:0}
+  .howto .step:nth-child(n+2){border-top:1px solid var(--line)}}
+
+/* ---------------- 索引列表细节 ---------------- */
+.index-list .body{display:block;min-width:0}
+.index-list .body h3{margin:0 0 7px}
+.index-list .no{padding-top:3px}
+.files .name{color:var(--accent);font-weight:600}
+.files .name:hover{color:var(--ink)}
 """
 
 CURRENT: dict = {}
@@ -173,6 +340,7 @@ def kv(items) -> str:
 def head(panel: dict) -> str:
     return f"""
 <div class="panel-head">
+  <div class="ghost" aria-hidden="true">{panel['no']}</div>
   <div class="no">PANEL {panel['no']}</div>
   <h1>{esc(panel['title'])}</h1>
   <div class="sub">{esc(panel['sub'])}</div>
@@ -234,7 +402,7 @@ def regime_validation(regime: dict) -> str:
         ("Spearman IC（全部）", num(v["ic"], 3), "%d 个交易日，窗口重叠" % v["n"]),
         ("IC（非重叠）", num(v["ic_nonoverlap"], 3), "每 %d 日取一次，%d 个样本" % (v["step"], v["n_nonoverlap"])),
         ("t 值", num(v["t_stat"]), "|t| ≥ 2 才算有区分度"),
-        ("检验区间", esc(v["range"][0]) + " → " + esc(v["range"][1]), "未来 %d 日沪深300收益" % v["horizon"]),
+        ("检验区间", esc(v["range"][0]) + " →<br>" + esc(v["range"][1]), "未来 %d 日沪深300收益" % v["horizon"]),
     ])
     return (title + f'<div class="banner {cls}">{esc(v["verdict"])}</div>' + items
             + '<div class="scroll"><table><thead><tr><th>分档（三分位）</th><th>样本</th>'
@@ -1158,6 +1326,8 @@ def _write_sitemap(out: Path, snap: dict) -> Path:
     pages = ["index.html"] + [f"{p['id']}.html" for p in PANELS]
     if (out / "chart.html").is_file():
         pages.append("chart.html")
+    if (out / "about.html").is_file():
+        pages.append("about.html")
     trade_date = str(snap.get("trade_date") or "")
     lastmod = f"<lastmod>{trade_date}</lastmod>" if len(trade_date) == 10 else ""
     urls = "".join(f"<url><loc>{SITE_BASE}/{name}</loc>{lastmod}</url>" for name in pages)
@@ -1174,88 +1344,167 @@ def _write_robots(out: Path) -> Path:
     return path
 
 
+def _fmt_optional(value, spec: str, fallback: str = "—") -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return format(value, spec)
+    return fallback
+
+
+def _download_list(downloads: dict) -> str:
+    spec = (
+        ("snapshot", "本次快照 JSON", "页面全部数字的唯一事实源，可下载后自行复算。", True),
+        ("history", "历史样本 JSONL", "每个交易日一行，用于估值分位、ETF 份额环比与后续复核。", True),
+        ("csv", "历史样本 CSV", "与 JSONL 同源平铺，空单元格表示当日缺失（不补 0），Excel 可直接打开。", True),
+        ("readme", "数据说明与校验", "文件清单与 sha256、字段口径与复算命令，下载后可核对文件完整性。", True),
+        ("schema", "字段定义", "快照与历史样本的机器可读字段说明。", True),
+        ("feed", "RSS 订阅", "每个交易日一条状态分与估值读数（取自历史样本），可用订阅阅读器跟踪更新。", False),
+    )
+    rows = []
+    for key, title, desc, download in spec:
+        item = downloads.get(key)
+        if not item:
+            continue
+        meta = []
+        if item.get("name"):
+            meta.append(str(item["name"]))
+        if item.get("rows") is not None:
+            meta.append(f'{item["rows"]} 条')
+        if item.get("kb") is not None:
+            meta.append(f'{item["kb"]:.1f} KB')
+        dl_attr = " download" if download else ""
+        rows.append(
+            f'<li><a class="name" href="{esc(item["href"])}"{dl_attr}>{title}</a>'
+            f'<span class="size">{esc(" · ".join(meta))}</span>'
+            f'<span class="desc">{desc}</span></li>')
+    if not rows:
+        rows.append('<li><span class="desc">本次构建未发布数据文件；运行 '
+                    '<code>python -m market.build_site</code> 会在站点 <code>data/</code> '
+                    '目录下生成快照与历史样本。</span></li>')
+    return '<ul class="files">' + "".join(rows) + "</ul>"
+
+
 def render_index(snap: dict, downloads: dict | None = None) -> str:
-    cards = []
-    for p in PANELS:
-        cards.append(f"""<a class="pcard" href="{p['id']}.html">
-  <div class="no">PANEL {p['no']}</div><h3>{esc(p['title'])}</h3>
-  <p>{esc(p['sub'])}</p>
-  <div class="meta">{esc(p['framework'])}</div></a>""")
+    m = snap.get("market") or {}
+    regime = snap.get("regime") or {}
+    b = m.get("breadth") or {}
+    lim = m.get("limit") or {}
     cov = snap["coverage"]
     mh = snap.get("market_history") or {}
     hist_samples = mh.get("samples", snap.get("history_samples", 1))
     need = mh.get("need", config.MIN_PERCENTILE_SAMPLES)
     pe_pct = (mh.get("percentiles") or {}).get("pe_median") or {}
     ready = bool(pe_pct.get("available")) if mh else False
-    downloads = downloads or {}
-    dl_items = []
-    snap_dl = downloads.get("snapshot")
-    if snap_dl:
-        dl_items.append(
-            f'<li><a href="{esc(snap_dl["href"])}" download>本次快照 JSON</a>'
-            f'（{esc(snap_dl["name"])}，{snap_dl["kb"]:.1f} KB）：页面全部数字的唯一事实源，可下载后自行复算。</li>')
-    hist_dl = downloads.get("history")
-    if hist_dl:
-        dl_items.append(
-            f'<li><a href="{esc(hist_dl["href"])}" download>历史样本 JSONL</a>'
-            f'（{esc(hist_dl["name"])}，{hist_dl.get("rows", 0)} 条，{hist_dl["kb"]:.1f} KB）：'
-            '每个交易日一行，用于估值分位、ETF 份额环比与后续复核。</li>')
-    csv_dl = downloads.get("csv")
-    if csv_dl:
-        dl_items.append(
-            f'<li><a href="{esc(csv_dl["href"])}" download>历史样本 CSV</a>'
-            f'（{esc(csv_dl["name"])}，{csv_dl.get("rows", 0)} 条，{csv_dl["kb"]:.1f} KB）：'
-            '与 JSONL 同源平铺，空单元格表示当日缺失（不补 0），Excel 可直接打开。</li>')
-    readme_dl = downloads.get("readme")
-    if readme_dl:
-        dl_items.append(
-            f'<li><a href="{esc(readme_dl["href"])}" download>数据说明与校验</a>'
-            f'（{esc(readme_dl["name"])}，{readme_dl["kb"]:.1f} KB）：'
-            '文件清单与 sha256、字段口径与复算命令，下载后可核对文件完整性。</li>')
-    schema_dl = downloads.get("schema")
-    if schema_dl:
-        dl_items.append(
-            f'<li><a href="{esc(schema_dl["href"])}" download>字段定义</a>'
-            f'（{esc(schema_dl["name"])}，{schema_dl["kb"]:.1f} KB）：'
-            '快照与历史样本的机器可读字段说明。</li>')
-    feed_dl = downloads.get("feed")
-    if feed_dl:
-        dl_items.append(
-            f'<li><a href="{esc(feed_dl["href"])}">RSS 订阅</a>（feed.xml）：'
-            '每个交易日一条状态分与估值读数（取自历史样本），可用订阅阅读器跟踪更新。</li>')
-    if not dl_items:
-        dl_items.append('<li>本次构建未发布数据文件；运行 <code>python -m market.build_site</code> '
-                        '会在站点 <code>data/</code> 目录下生成快照与历史样本。</li>')
+    score = regime.get("score")
+    score_text = _fmt_optional(score, ".1f")
+    label = (regime.get("label") or {}).get("name") or "—"
+    adv_text = _fmt_optional(b.get("adv_ratio"), ".1f", "—")
+    if adv_text != "—":
+        adv_text += "%"
+    amount_text = _fmt_optional(b.get("amount_yi"), ",.0f", "—")
+    if amount_text != "—":
+        amount_text += " 亿"
+    ratio_text = _fmt_optional(m.get("amount_ratio"), ".2f", "—")
+    if ratio_text != "—":
+        ratio_text += "x"
+    rows = "".join(
+        f'<li><a href="{p["id"]}.html">'
+        f'<span class="no">{p["no"]}</span>'
+        f'<span class="body"><h3>{esc(p["title"])}</h3><p>{esc(p["sub"])}</p>'
+        f'<div class="fw">{esc(p["framework"])}</div></span>'
+        f'<span class="arrow" aria-hidden="true">→</span></a></li>'
+        for p in PANELS)
+    generated = esc(str(snap.get("generated_at") or "—"))
+    session = esc(str(snap.get("session") or ""))
     body = f"""
-<div class="panel-head">
-  <div class="no">STOCKINTEL · MARKET LAB</div>
+<div class="masthead">
+  <div class="kicker">STOCKINTEL · MARKET LAB</div>
   <h1>市场实验室</h1>
-  <div class="sub">八个面板：现在是什么状态、由哪些指标构成、有哪些可核对的阈值。</div>
+  <p class="deck">把 A 股收盘后的状态拆成八个可核对的面板：现在是什么状态、由哪些指标构成、有哪些可核对的阈值。</p>
+  <div class="stamp">数据日<b>{esc(str(snap.get('trade_date') or '—'))}</b>{session} · {generated}</div>
+</div>
+<div class="ledger">
+  <div class="cell"><div class="k">状态分</div><div class="v">{score_text}</div>
+    <div class="s">{esc(label)} · 只作状态描述</div></div>
+  <div class="cell"><div class="k">上涨占比</div><div class="v">{adv_text}</div>
+    <div class="s">涨停 {lim.get('up', '—')} / 跌停 {lim.get('down', '—')}</div></div>
+  <div class="cell"><div class="k">两市成交额</div><div class="v">{amount_text}</div>
+    <div class="s">沪深300 量能比 {ratio_text}（20 日均）</div></div>
+  <div class="cell"><div class="k">历史样本</div><div class="v">{hist_samples} / {need}</div>
+    <div class="s">{'估值分位与估值因子已启用' if ready else '估值分位需 ≥%d 个交易日' % need}</div></div>
 </div>
 {data_health(snap)}
-{kv([
-    ("数据源", f"{cov['sources_ok']}/{cov['sources_total']}", "本次采集逐条可查"),
-    ("逐票样本", f"{cov['all_a_rows']:,} 只", "全 A 快照"),
-    ("因子覆盖", f"{snap['regime']['coverage']:.0%}", "缺失因子不参与打分"),
-    ("历史样本", f"{hist_samples} / {need} 天",
-     "估值分位与估值因子已启用" if ready else "估值分位需 ≥%d 个交易日" % need),
-])}
-<h2><em>面板</em>按研究框架组织</h2>
-<div class="cards-index">{''.join(cards)}</div>
-<h2><em>怎么读</em>每一页的组织方式</h2>
-<div class="trigger"><ol>
-<li><b>先看状态</b>：每页顶部是一句话状态摘要，只描述当前读数。</li>
-<li><b>再看因子</b>：读数由哪几个因子加权得出、权重多少、哪个因子这次没参与。</li>
-<li><b>然后看观察阈值</b>：哪些数字跨过具体阈值会让页面状态描述改变，不预测方向。</li>
-<li><b>最后看口径与局限</b>：每个面板都列出这些数字哪里可能不准，不把不确定性藏起来。</li>
-<li><b>需要原始数据</b>：全站由一份快照 JSON 生成，见下方「开放数据」下载，可自行复算。</li>
-</ol></div>
+<h2><em>目录</em>八个面板：按研究框架组织</h2>
+<ol class="index-list">{rows}</ol>
+<h2><em>读法</em>每一页的组织方式</h2>
+<div class="howto">
+  <div class="step"><span class="sn">01</span><b>先看状态</b><p>每页顶部是一句话状态摘要，只描述当前读数。</p></div>
+  <div class="step"><span class="sn">02</span><b>再看因子</b><p>读数由哪几个因子加权得出、权重多少、哪个因子这次没参与。</p></div>
+  <div class="step"><span class="sn">03</span><b>观察阈值</b><p>哪些数字跨过具体阈值会让页面状态描述改变，不预测方向。</p></div>
+  <div class="step"><span class="sn">04</span><b>口径与局限</b><p>每个面板都列出这些数字哪里可能不准，不把不确定性藏起来。</p></div>
+</div>
+<div class="note">全站由一份快照 JSON 生成，见下方「开放数据」下载，可自行复算；
+数据源 {cov['sources_ok']}/{cov['sources_total']}，逐票样本 {cov['all_a_rows']:,} 只，
+因子覆盖 {regime.get('coverage', 0):.0%}。</div>
 <h2><em>开放数据</em>下载与复核</h2>
-<div class="trigger"><ul style="margin:6px 0 0;padding-left:20px;font-size:13.5px">{''.join(dl_items)}</ul>
+<div class="trigger">{_download_list(downloads or {})}
 <div class="note">站点全部页面零 JS、零外部请求；历史样本在本机写入 <code>data/market_history.jsonl</code>，
-线上由 GitHub Actions 持久化到独立分支 <code>market-history</code>，再随站点发布。</div></div>
+线上由 GitHub Actions 持久化到独立分支 <code>market-history</code>，再随站点发布。
+站点地址与更多入口见 <a href="about.html">关于</a>。</div></div>
 """
     return page("市场实验室 · stockintel", body, active="", description=INDEX_DESCRIPTION)
+
+
+ABOUT_DESCRIPTION = "关于 stockintel 市场实验室：站点地址、数据口径、开源仓库与开放数据入口。"
+
+
+def render_about(snap: dict, downloads: dict | None = None) -> str:
+    downloads = downloads or {}
+    trade_date = esc(str(snap.get("trade_date") or "—"))
+    links = [
+        ("https://github.com/Greatbeing/stockintel", "GitHub 仓库", "Greatbeing/stockintel", True),
+        ("data/README.md", "开放数据说明", "data/README.md", False),
+        ("data/schema.json", "字段定义", "data/schema.json", False),
+        ("feed.xml", "RSS 订阅", "feed.xml", False),
+        ("chart.html", "交互 K 线", "chart.html", False),
+    ]
+    link_parts = []
+    for href, title, meta, external in links:
+        ext_attr = ' target="_blank" rel="noopener"' if external else ""
+        link_parts.append(
+            f'<a href="{esc(href)}"{ext_attr}>{esc(title)}<span>{esc(meta)}</span></a>')
+    link_rows = "".join(link_parts)
+    body = f"""
+<div class="panel-head">
+  <div class="no">ABOUT · 关于</div>
+  <h1>关于这个实验室</h1>
+  <div class="sub">一份快照，八个面板，全部数字可追溯；没有预测，也不把不确定性包装成确定性。</div>
+  <div class="qt">站点由 stockintel.market 静态生成 · 零 JS · 零外部请求 · 数据日 {trade_date}</div>
+</div>
+<div class="about-grid">
+  <div class="prose">
+    <a class="about-site" href="{SITE_BASE}/">
+      <span class="k">本站永久地址</span>
+      <span class="url">{SITE_BASE}/</span>
+    </a>
+    <p><strong>市场实验室</strong>是 stockintel 开源项目的一部分：每个交易日收盘后，把公开行情接口返回的原始读数聚合为一份快照 JSON，再由同一份快照静态生成全部页面。页面上的每一个数字都能在快照里找到对应字段，口径与局限写在各面板底部。</p>
+    <p>我们刻意把不确定性留在页面上：缺失数据直接留白，不补 0、不插补；状态分只用规则化加权描述当前状态，不做方向预测，也不构成任何投资建议；回测同时报告样本内与样本外，并与随机基准比较。</p>
+    <p>站点不加载任何外部脚本、字体或追踪器。除了本地交互 K 线页使用打包在仓库里的 Vela 图表库，其余页面都是纯 HTML 与内联 CSS。历史样本公开在 <code>data/</code> 目录，欢迎下载复核与复算。</p>
+    <p>发现口径或实现错误，欢迎在 GitHub 仓库提交 issue；站点代码与数据口径文档都在仓库里，可自行复现整套构建。</p>
+    <div class="about-facts">
+      <div class="fact"><b>8</b><span>个面板：状态、轮动、估值、利率、跨资产、检验、ETF、观察</span></div>
+      <div class="fact"><b>0</b><span>外部请求与第三方脚本（除本地文件外）</span></div>
+      <div class="fact"><b>免费</b><span>数据来自公开行情接口，零付费运行</span></div>
+    </div>
+  </div>
+  <aside class="about-card">
+    <h3>入口与链接</h3>
+    <div class="linklist">{link_rows}</div>
+    <div class="note">{esc(config.DISCLAIMER)}</div>
+  </aside>
+</div>
+"""
+    return page("关于 · stockintel 市场实验室", body, active="about",
+                description=ABOUT_DESCRIPTION)
 
 
 # ------------------------------------------------------------------ 构建
@@ -1284,6 +1533,9 @@ def build(snapshot_path: str | Path, out_dir: str | Path | None = None) -> list[
     index_path = out / "index.html"
     index_path.write_text(render_index(snap, downloads), encoding="utf-8")
     written.append(index_path)
+    about_path = out / "about.html"
+    about_path.write_text(render_about(snap, downloads), encoding="utf-8")
+    written.append(about_path)
     for key in ("snapshot", "history", "csv", "schema", "readme"):
         item = downloads.get(key)
         if item:
