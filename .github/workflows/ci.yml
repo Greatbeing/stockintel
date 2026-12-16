@@ -6,9 +6,22 @@ on:
   pull_request:
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff (dev extra)
+        run: pip install -e .[dev]
+      - name: Lint
+        run: ruff check src tests market contrib report llm
+
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.10", "3.12"]
     steps:
@@ -22,8 +35,14 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Self-check via CLI (examples -> MD + HTML)
         run: |
+          stockintel --version
           stockintel doctor
           stockintel build --config examples/config.yaml --html
+      - name: Demo works offline (built-in synthetic examples)
+        run: |
+          stockintel demo --dir "$RUNNER_TEMP/demo"
+          test -f "$RUNNER_TEMP/demo/.build/report.md"
+          test -f "$RUNNER_TEMP/demo/.build/report.html"
       - name: Legacy entry still works
         run: python report/build_report.py --config examples/config.yaml
       - name: Core must not import akshare
@@ -33,3 +52,27 @@ jobs:
             exit 1
           fi
           echo 'OK: akshare only imported in stockintel.data'
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build wheel
+        run: python -m pip wheel . --no-deps -w "$RUNNER_TEMP/wheelhouse"
+      - name: Install wheel in isolated venv and smoke test outside the repo
+        run: |
+          python -m venv "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/smoke/bin/python" -m pip install --no-index \
+            --find-links "$RUNNER_TEMP/wheelhouse" stockintel
+          mkdir -p "$RUNNER_TEMP/outside"
+          cd "$RUNNER_TEMP/outside"
+          "$RUNNER_TEMP/smoke/bin/stockintel" --version
+          "$RUNNER_TEMP/smoke/bin/stockintel" doctor
+          "$RUNNER_TEMP/smoke/bin/stockintel" demo --dir demo
+          test -f demo/.build/report.md
+          test -f demo/.build/report.html
+          test -f demo/verify_example.json
+          grep -q '智能股票分析日报 20261106' demo/.build/report.md

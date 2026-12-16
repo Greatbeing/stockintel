@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 
 from . import config
-from .sources import SourceError, SourceRecord, _now, fetch_json
+from .sources import SourceError, SourceRecord, _now
 
 SINA_HQ = "https://hq.sinajs.cn/list="
 SINA_LIST = ("https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"

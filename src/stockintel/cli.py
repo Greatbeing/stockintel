@@ -1,4 +1,4 @@
-"""统一命令行：stockintel build | review | doctor。"""
+"""统一命令行：stockintel build | review | market | position | watch | doctor | demo。"""
 
 import argparse
 import os
@@ -6,15 +6,26 @@ import sys
 import traceback
 from pathlib import Path
 
+from . import __version__
 from .core.config import load_config, optional, require, resolve_under
 from .core.crosscheck import REVIEW_BLOCK_RE
 from .core.errors import BuildError
 from .core.logging import BuildLogger
+from .core.paths import workspace_root
 from .core.schema import load_buy_signals, load_review, load_verify
 from .llm import review as rv
 from .report.markdown import build_report
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = workspace_root()
+
+
+def _valid_date(value):
+    """校验 YYYYMMDD 日期参数；不合法时打印原因并返回 None。"""
+    text = "" if value is None else str(value)
+    if len(text) != 8 or not text.isdigit():
+        print("date must be YYYYMMDD, got %r" % (value,), file=sys.stderr)
+        return None
+    return text
 
 
 def cmd_build(args):
@@ -76,6 +87,8 @@ def cmd_build(args):
 
 def cmd_review(args):
     results_dir = os.environ.get("STOCKINTEL_RESULTS_DIR", str(REPO_ROOT / "data"))
+    if args.date is not None and _valid_date(args.date) is None:
+        return 2
     verify_path = args.verify
     if verify_path is None:
         if not args.date:
@@ -84,7 +97,7 @@ def cmd_review(args):
         verify_path = os.path.join(results_dir, "verify_%s.json" % args.date)
     stocks_all = rv.load_verify(verify_path)
     date = str(args.date or (stocks_all[0].get("data_date", "") if stocks_all else "")).replace("-", "")
-    if len(date) != 8:
+    if len(date) != 8 or not date.isdigit():
         print("cannot determine date (need YYYYMMDD)", file=sys.stderr)
         return 2
     if args.stocks:
@@ -123,10 +136,12 @@ def cmd_review(args):
 
 def cmd_doctor(_args):
     ok = True
+    print("stockintel %s" % __version__)
     print("python %s" % sys.version.split()[0])
     if sys.version_info < (3, 10):
         print("  FAIL need Python 3.10+")
         ok = False
+    print("workspace %s" % workspace_root())
     import importlib.metadata
     import importlib.util
     if importlib.util.find_spec("akshare") is not None:
@@ -147,7 +162,9 @@ def cmd_market(args):
     from .data import history
     from .data.market import collect
     from .core.errors import DataUnavailable
-    date = args.date
+    date = _valid_date(args.date)
+    if date is None:
+        return 2
     iso = "%s-%s-%s" % (date[:4], date[4:6], date[6:])
     try:
         facts = collect(date)
@@ -160,7 +177,7 @@ def cmd_market(args):
             snap[f] = facts[f]["value"]
     rows = history.append(snap) if len(snap) > 1 else history.load()
     history.merge_into(facts, rows, iso)
-    out = Path(args.out or REPO_ROOT / "data" / ("market_%s.json" % date))
+    out = Path(args.out or REPO_ROOT / "data" / "facts" / ("market_%s.json" % date))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(facts, ensure_ascii=False, indent=1), encoding="utf-8")
     print("wrote %s fields=%s errors=%d" % (out, sorted(k for k in facts if k != "errors"), len(facts["errors"])))
@@ -171,14 +188,20 @@ def cmd_position(args):
     import json
     from .data.position import collect
     from .core.errors import DataUnavailable
+    date = _valid_date(args.date)
+    if date is None:
+        return 2
     codes = [c.strip() for c in args.codes.split(",") if c.strip()]
-    iso = "%s-%s-%s" % (args.date[:4], args.date[4:6], args.date[6:])
+    if not codes:
+        print("--codes must contain at least one code", file=sys.stderr)
+        return 2
+    iso = "%s-%s-%s" % (date[:4], date[4:6], date[6:])
     try:
         facts = collect(codes, iso)
     except DataUnavailable as exc:
         print("POSITION STOPPED: %s" % exc, file=sys.stderr)
         return 3
-    out = Path(args.out or REPO_ROOT / "data" / ("position_%s.json" % args.date))
+    out = Path(args.out or REPO_ROOT / "data" / "facts" / ("position_%s.json" % date))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(facts, ensure_ascii=False, indent=1), encoding="utf-8")
     print("wrote %s cats=%s errors=%d" % (out, sorted(k for k in facts if k != "errors"), len(facts["errors"])))
@@ -189,17 +212,37 @@ def cmd_watch(args):
     import json
     from .data.watch import collect
     from .core.errors import DataUnavailable
-    iso = "%s-%s-%s" % (args.date[:4], args.date[4:6], args.date[6:])
+    date = _valid_date(args.date)
+    if date is None:
+        return 2
+    iso = "%s-%s-%s" % (date[:4], date[4:6], date[6:])
     try:
         facts = collect(iso)
     except DataUnavailable as exc:
         print("WATCH STOPPED: %s" % exc, file=sys.stderr)
         return 3
-    out = Path(args.out or REPO_ROOT / "data" / ("watch_%s.json" % args.date))
+    out = Path(args.out or REPO_ROOT / "data" / "facts" / ("watch_%s.json" % date))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(facts, ensure_ascii=False), encoding="utf-8")
     print("wrote %s indices=%d errors=%d" % (out, len(facts["series"]), len(facts["errors"])))
     return 0
+
+
+def cmd_demo(args):
+    from .demo import materialize
+    out = Path(args.dir).expanduser() if args.dir else Path.cwd() / "stockintel-demo"
+    try:
+        out, cfg = materialize(out, force=args.force)
+    except OSError as exc:
+        print("DEMO STOPPED: %s" % exc, file=sys.stderr)
+        return 1
+    print("demo workspace: %s" % out)
+    rc = cmd_build(argparse.Namespace(config=str(cfg), out=None, html=True))
+    if rc == 0:
+        report = out / ".build" / "report.md"
+        print("demo report: %s" % report)
+        print("demo html:   %s" % report.with_suffix(".html"))
+    return rc
 
 
 def add_review_args(p):
@@ -214,6 +257,7 @@ def add_review_args(p):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="stockintel")
+    ap.add_argument("--version", action="version", version="stockintel %s" % __version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="组装日报（纯组装，不调模型）")
     b.add_argument("--config", default=str(REPO_ROOT / "config.yaml"))
@@ -238,6 +282,10 @@ def main(argv=None):
     w.set_defaults(func=cmd_watch)
     d = sub.add_parser("doctor", help="环境自检")
     d.set_defaults(func=cmd_doctor)
+    dm = sub.add_parser("demo", help="生成内置合成示例并组装 MD + HTML（开箱即用）")
+    dm.add_argument("--dir", default=None, help="示例工作区目录（默认 ./stockintel-demo）")
+    dm.add_argument("--force", action="store_true", help="目录非空时覆盖同名示例文件")
+    dm.set_defaults(func=cmd_demo)
     args = ap.parse_args(argv)
     return args.func(args)
 

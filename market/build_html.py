@@ -11,10 +11,44 @@ from __future__ import annotations
 import argparse
 import html
 import json
-from datetime import datetime
 from pathlib import Path
 
 from . import config
+
+
+def _source_names(snap: dict) -> list[str]:
+    return [str(s.get("name", "")) for s in (snap.get("sources") or [])]
+
+
+def all_a_source_label(snap: dict) -> str:
+    """全 A 逐票快照的本次来源；优先读显式元数据，旧快照按来源记录推断。"""
+    source = (snap.get("data_sources") or {}).get("all_a")
+    if source == "eastmoney":
+        return "东方财富"
+    if source == "sina":
+        return "新浪"
+    names = _source_names(snap)
+    if any(n.startswith("全A·东财") for n in names):
+        return "东方财富"
+    if any(n.startswith("全A·新浪") for n in names):
+        return "新浪"
+    return "公开行情接口"  # 兜底：未知来源不冒充具体接口
+
+
+def industry_source_label(snap: dict) -> str:
+    """行业分类的本次来源；逐票聚合与新浪板块口径不同，页面须分别标注。"""
+    source = (snap.get("data_sources") or {}).get("industry")
+    if source == "eastmoney":
+        return "东方财富行业字段（逐票聚合）"
+    if source == "sina":
+        return "新浪行业板块"
+    for rec in snap.get("sources") or []:
+        if "行业板块" in str(rec.get("name", "")) and rec.get("ok"):
+            return "新浪行业板块"
+    if all_a_source_label(snap) == "东方财富":
+        return "东方财富行业字段（逐票聚合）"
+    return "公开行情接口"
+
 
 CSS = """
 :root{
@@ -198,7 +232,7 @@ def render_hero(snap: dict) -> str:
   <div><span class="score">{score_text}</span><span class="label">{esc(label['name'])}</span>
        <span class="hint">{esc(label.get('hint', ''))}</span></div>
   <div class="note">因子覆盖率 <b>{regime['coverage']:.0%}</b>（{len(regime['used'])}/{len(regime['factors'])} 个因子可用）。
-    {esc(regime['note'])}</div>
+    {esc(regime['note'])}{'' if '不构成择时' in regime['note'] else ' 状态分只作描述，不构成择时或配置建议。'}</div>
   <div class="factors">{''.join(rows)}</div>
 </div>"""
 
@@ -219,7 +253,7 @@ def render_kpis(snap: dict) -> str:
         card("全 A 中位 PB", num(v.get("pb_median")), f"有效样本 {v.get('pb_n', 0):,} 只"),
         card("破净率", f"{v['below_book_ratio']:.1f}%" if v.get("below_book_ratio") is not None else "—",
              "PB &lt; 1 的个股占比"),
-        card("股债性价比 ERP", f"{m['erp']['value']:.2f}%" if m["erp"].get("available") else "—",
+        card("股债相对溢价 ERP", f"{m['erp']['value']:.2f}%" if m["erp"].get("available") else "—",
              "100 / 中位PE − 10Y 国债" if m["erp"].get("available") else esc(m["erp"].get("reason", ""))),
     ]
     return f'<h2><em>02</em>核心指标</h2><div class="grid g4">{"".join(cards)}</div>'
@@ -296,7 +330,7 @@ def render_industries(snap: dict) -> str:
                 f"<th>涨跌</th><th>成交额(亿)</th><th>领涨</th></tr></thead><tbody>{rows}</tbody></table></div>")
 
     return f"""
-<h2><em>05</em>行业轮动（新浪行业分类，共 {len(inds)} 个）</h2>
+<h2><em>05</em>行业轮动（{esc(industry_source_label(snap))}，共 {len(inds)} 个）</h2>
 <div class="split">
   <div><div class="note">领涨 8 个</div>{table(inds[:8])}</div>
   <div><div class="note">领跌 8 个</div>{table(list(reversed(inds[-8:])))}</div>
@@ -388,9 +422,9 @@ def render_backtest(snap: dict) -> str:
 
     seg_rows = ""
     if seg:
-        seg_rows = (f"<div class='scroll' style='margin-top:12px'><table>"
-                    f"<thead><tr><th>分段</th><th>区间</th><th>策略年化</th><th>买入持有年化</th>"
-                    f"<th>策略夏普</th><th>持有夏普</th><th>策略回撤</th></tr></thead><tbody>")
+        seg_rows = ("<div class='scroll' style='margin-top:12px'><table>"
+                    "<thead><tr><th>分段</th><th>区间</th><th>策略年化</th><th>买入持有年化</th>"
+                    "<th>策略夏普</th><th>持有夏普</th><th>策略回撤</th></tr></thead><tbody>")
         for name, label in (("is", "样本内"), ("oos", "样本外")):
             part = seg.get(name)
             if not part:
@@ -427,9 +461,9 @@ def render_backtest(snap: dict) -> str:
         rnd_text = (f"同交易次数（{ma.get('trades')} 次）的 {rnd['n']} 条随机择时，夏普分布 "
                     f"p5 {rnd['p05']} / 中位 {rnd['p50']} / p95 {rnd['p95']}；"
                     f"本策略夏普 <b>{ma.get('sharpe')}</b>。"
-                    + ("落在随机分布中部，说明这条择时规则本身几乎没有信息量。"
+                    + ("落在随机分布 p5–p95 区间内，未显示超出随机基准的区分度。"
                        if ma.get("sharpe") is not None and rnd["p05"] <= ma["sharpe"] <= rnd["p95"]
-                       else "落在随机分布尾部，才值得继续研究。"))
+                       else "落在随机分布 p5–p95 区间之外，超出随机基准区间（仍只基于单一指数与单一样本区间）。"))
 
     return f"""
 <h2><em>08</em>策略回测（{esc(bt['index'])}，成本内建）</h2>
@@ -493,7 +527,7 @@ def render_method(snap: dict) -> str:
           {config.MIN_PERCENTILE_SAMPLES} 天以内不给分位。</li>
       <li>北向资金自 2024-08-19 起停止实时披露，本页不提供该指标，也不拿旧值充数。</li>
       <li>港股/美股仅取实时报价，无日线，因此不给区间涨跌与分位。</li>
-      <li>逐票样本来自新浪 hs_a 接口，与交易所公布家数存在差异（停牌、退市整理、代码迁移等）。</li>
+      <li>逐票样本来自{esc(all_a_source_label(snap))}（东财优先、新浪兜底），与交易所公布家数存在差异（停牌、退市整理、代码迁移等）。</li>
       <li>交易日判定按工作日估算，未接入节假日日历；长假附近滞后天数会偏高。</li>
       <li>回测为规则演示，不含冲击成本与容量约束，不构成任何投资建议。</li>
     </ul>
@@ -535,6 +569,7 @@ def render_markdown(snap: dict) -> str:
     m = snap["market"]
     b, v, lim, y = m["breadth"], m["valuation"], m["limit"], m["yields"]
     regime = snap["regime"]
+    score_text = "%.1f" % regime["score"] if regime.get("score") is not None else "—"
     lines = [
         "# 市场全景 %s" % snap["trade_date"],
         "",
@@ -545,8 +580,8 @@ def render_markdown(snap: dict) -> str:
         "",
         "## 状态",
         "",
-        "**%s**（%.1f 分，因子覆盖率 %.0f%%）%s"
-        % (regime["label"]["name"], regime["score"] or 0, regime["coverage"] * 100,
+        "**%s**（%s 分，因子覆盖率 %.0f%%）%s"
+        % (regime["label"]["name"], score_text, regime["coverage"] * 100,
            "：" + regime["label"].get("hint", "")),
         "",
     ]
@@ -576,7 +611,7 @@ def render_markdown(snap: dict) -> str:
         "| 全 A 中位 PB | %.2f | 破净率 %.1f%% |" % (v["pb_median"], v["below_book_ratio"]),
     ]
     if m["erp"].get("available"):
-        lines.append("| 股债性价比 ERP | %.2f%% | 100/中位PE − 10Y 国债 |" % m["erp"]["value"])
+        lines.append("| 股债相对溢价 ERP | %.2f%% | 100/中位PE − 10Y 国债 |" % m["erp"]["value"])
     if y.get("available"):
         lines.append("| 10Y 国债 | %.2f%% | 中债 %s |" % (y["curve"]["cn_10y"], y["as_of"]))
         if y.get("spread_cn_us_10y") is not None:

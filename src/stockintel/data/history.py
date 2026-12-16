@@ -3,17 +3,19 @@
 import json
 from pathlib import Path
 
+from ..core.paths import workspace_root
+
 # 只有快照类指标（无源自带历史）才用本地 JSONL 累积；median_pe / margin 自带历史
 SNAPSHOT_FIELDS = ("turnover", "up_ratio", "above_ma20")
 FIELDS = SNAPSHOT_FIELDS
-HISTORY_PATH = Path(__file__).resolve().parents[3] / "data" / "history" / "market_daily.jsonl"
+HISTORY_PATH = workspace_root() / "data" / "history" / "market_daily.jsonl"
 
 
 def load(path=HISTORY_PATH):
     p = Path(path)
     if not p.is_file():
         return []
-    return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+    return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def append(row, path=HISTORY_PATH):

@@ -4,23 +4,33 @@
 
 ```
 src/stockintel/
-├── core/       纯标准库：errors / metrics（唯一口径）/ schema（数据契约）/ config / audit（核对引擎）/ crosscheck（review 数字自查）/ logging
-├── data/       可选，需要 akshare：source（缓存+重试）/ market（市场环境事实）/ history（快照历史累积）
-├── analysis/   纯函数：market_state（四维分位分 + 规则化状态标签）
+├── core/       纯标准库：errors / metrics（唯一口径）/ schema（数据契约）/ config / audit（核对引擎）/ crosscheck（review 数字自查）/ logging / paths（运行根目录判定）
+├── data/       可选，需要 akshare：source（缓存+重试）/ market（市场环境事实）/ position（排雷与行业）/ watch（指数日线）/ history（快照历史累积）
+├── analysis/   纯函数：market_state（四维分位分 + 规则化状态标签）/ watch（均线点位）
 ├── llm/        review：只写文字，数字由 core.metrics 预先算好
-├── report/     context（只算）→ sections / market_section（只渲染）→ markdown / html
-└── cli.py      stockintel build | review | market | position | watch | doctor
+├── report/     context（只算）→ sections / market_section / position_section / watch_section（只渲染）→ markdown / html
+├── demo.py     开箱示例：把内置合成示例复制到目录并生成配置
+├── demo_data/  随包分发的合成示例（与 examples/ 同名文件保持一致）
+├── cli.py      stockintel --version | build | review | market | position | watch | doctor | demo
+└── __main__.py python -m stockintel 入口
 ```
 
 依赖方向是单向的：`data` → `analysis` → `report`，各层都依赖 `core`。`core`、`analysis`、`report`、`llm` 不允许 import akshare，CI 会检查。
+
+## 运行根目录
+
+`core.paths.workspace_root()` 决定默认日志、输出与缓存目录：从源码 checkout（含 editable 安装）运行时使用仓库根；wheel 安装后在任意目录运行时使用当前工作目录。`cli.py`、`data/source.py`、`data/history.py` 都通过它取路径，不会把文件写进 `site-packages` 或虚拟环境内部。`python -m market.*` 的市场实验室快照仍写在仓库 `data/` 下，与 `stockintel market` 的 facts 文件（默认 `data/facts/`）分开。
 
 ## 数据流
 
 ```
 你的筛股流程 → verify JSON + buy_signals CSV        （持仓事实源，出错即停）
-stockintel market → market_YYYYMMDD.json           （环境事实源，逐字段 data_date，失败降级）
+stockintel market → data/facts/market_YYYYMMDD.json （环境事实源，逐字段 data_date，失败降级；部署脚本可用 --out 改路径）
+stockintel position → data/facts/position_YYYYMMDD.json （排雷与行业位置，失败降级）
+stockintel watch → data/facts/watch_YYYYMMDD.json   （指数均线，失败降级）
 stockintel review → review Markdown                （LLM 只写文字）
 stockintel build [--html] → report .md / .html     （纯组装 + 自查 + 待核对）
+stockintel demo [--dir DIR] [--force] → 示例目录 + .build/report.md / .html
 ```
 
 ## 报告结构
@@ -32,7 +42,7 @@ stockintel build [--html] → report .md / .html     （纯组装 + 自查 + 待
 4. 风险提示
 4之二. 持仓排雷与行业位置（仅在配置了 `inputs.position` 时生成）
 5. 明日观察（仅在配置了 `inputs.watch` 时生成）
-6. 待核对：包括通过项、口径差异、数据时点不一致、取数失败
+6. 待核对：包括通过项、口径差异、数据时点不一致、取数失败等
 
 ## 扩展方式
 

@@ -5,8 +5,9 @@ import time
 from pathlib import Path
 
 from ..core.errors import DataUnavailable
+from ..core.paths import workspace_root
 
-CACHE_DIR = Path(__file__).resolve().parents[3] / "data" / "cache"
+CACHE_DIR = workspace_root() / "data" / "cache"
 
 
 def akshare():

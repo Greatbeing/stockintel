@@ -2,9 +2,11 @@
 """采集编排:抓取 → 计算 → 落盘(data/market_YYYYMMDD.json)。
 
 数据源策略(重要)
-- 主源新浪:全 A 逐票快照、指数实时、指数日线、行业板块、商品与汇率。
-- 备源东财:涨跌停池、两融、中美国债收益率。东财在连续批量请求后会限流(实测 502/断连),
-  因此每一路都允许失败:失败即写进 warnings,页面显式标注"缺失",绝不填 0。
+- 全 A 逐票快照:东财优先(含行业字段),失败回退新浪(带行业板块兜底)。
+- 指数实时、指数日线、商品与汇率:新浪。
+- 涨跌停池、两融、中美国债收益率、宽基 ETF 份额:东财。
+- 东财在连续批量请求后会限流(实测 502/断连),因此每一路都允许失败:
+  失败即写进 warnings,页面显式标注"缺失",绝不填 0 或用旧值顶替。
 
 用法
     python -m market.collect                 # 采集并生成快照
@@ -309,14 +311,18 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
 
     # 4) 行业:优先用逐票行业字段自算,拿不到再用新浪行业板块 -----------------
     industries: list[dict] = []
+    industry_source = None
     industries = metrics.industry_table(stocks) if any(s.get("industry") for s in stocks[:200]) else []
     if industries:
+        industry_source = "eastmoney"
         _log(log, "[ok] 行业(逐票聚合) %d 个" % len(industries))
     else:
         try:
             text, rec = sina.fetch_industry_text()
             sources.append(rec.as_dict())
             industries = metrics.parse_sina_industry(text)
+            if industries:
+                industry_source = "sina"
             _log(log, "[ok] 行业板块(新浪) %d 个" % len(industries))
         except src.SourceError as exc:
             _record_failure(sources, warnings, exc, "行业板块失败")
@@ -521,7 +527,8 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
     regime_calc = metrics.regime_score(factors)
     regime = {**regime_calc, "label": metrics.regime_label(regime_calc["score"], config.REGIME_BANDS),
               "factors": factors,
-              "note": "权重只对可用因子归一化;缺失因子不参与打分,也不按 0 分计入。"}
+              "note": "权重只对可用因子归一化;缺失因子不参与打分,也不按 0 分计入。"
+                      "状态分只作规则化描述,不构成择时或配置建议。"}
     regime["validation"] = (validate.validate_regime_proxy(primary) if primary
                             else {"available": False, "reason": "无沪深300日线"})
 
@@ -597,6 +604,7 @@ def collect(date_str: str | None = None, out_dir: str | Path | None = None,
             "factors_used": len(regime_calc["used"]),
             "factors_total": len(factors),
         },
+        "data_sources": {"all_a": all_a_source, "industry": industry_source},
         "market": {
             "breadth": breadth, "valuation": valuation, "limit": limit_summary,
             "amount_yi": breadth.get("amount_yi"), "amount_ratio": amount_ratio,

@@ -5,7 +5,6 @@
 不调用任何真实模型（opencode）；运行：
   python -m unittest discover -s tests -v
 """
-import json
 import os
 import subprocess
 import sys

@@ -2,11 +2,21 @@
 
 按报错对号入座。所有「停止」都是有意设计：**宁可停下报错，不静默降级、不扣费、不猜数。**
 
-## LLM 复盘相关（stockintel review / llm/review_lean.py）
+## 开箱示例（stockintel demo）
+
+### `DEMO STOPPED: output directory not empty ...`
+- **原因**：`--dir` 指向的目录已有文件，`demo` 默认不覆盖。
+- **处理**：换一个空目录，或加 `--force` 只覆盖同名示例文件（不会删除目录里的其他文件）。
+
+### `stockintel: error: ... date ...` / `date must be YYYYMMDD`
+- **原因**：`market` / `position` / `watch` / `review` 的 `--date` 必须是 8 位数字，例如 `20261211`，不能写 `2026-12-11`。
+- **处理**：改用 `20261211` 这种格式。
+
+## LLM 复盘相关（stockintel review；旧入口 llm/review_lean.py 仍兼容）
 
 ### `model quota error` / `free usage limit` / `insufficient account funds`
 - **原因**：免费模型额度耗尽。
-- **处理**：等额度恢复；或 `--model` 指定另一个免费模型（如 `magpie/longcat/LongCat-2.5`）。脚本**不会**静默换模型。组装器 `build_report.py` 不调模型，不受影响。
+- **处理**：等额度恢复；或 `--model` 指定另一个免费模型（如 `magpie/longcat/LongCat-2.5`）。脚本**不会**静默换模型。组装器 `stockintel build` 不调模型，不受影响。
 
 ### `model call timed out after 240s`
 - **原因**：单次 opencode 调用超时（免费模型约 20 秒/次，偶发更慢）。
@@ -30,14 +40,14 @@
 - **原因**：verify 里没有当前持仓。
 - **处理**：日报以持仓为对象；确认 `holding_now` 字段。非持仓记录只进构成统计。
 
-### `akshare 未安装`（contrib/fetch_verify.py 退出码 3）
-- **处理**：`pip install akshare`。这是 contrib 可选依赖，主流程不需要。
+### `akshare 未安装`（contrib/fetch_verify.py 退出码 3 / stockintel market 退出码 3）
+- **处理**：`pip install stockintel[data]`（源码目录用 `pip install -e .[data]`）。这是可选数据层依赖；核心组装、`stockintel demo` 与市场实验室都不需要 akshare。
 
 ### `历史不足：N 根 < 234 根`（退出码 4）
 - **原因**：MA233 需要至少 233 根日线 + 1 根算昨收。
 - **处理**：次新股历史不够时无法算 MA233，属正常停止。
 
-## 组装相关（stockintel build / report/build_report.py）
+## 组装相关（stockintel build；旧入口 report/build_report.py 仍兼容）
 
 ### `WARN 市场环境采集失败` / `WARN 排雷采集失败` / `WARN 指数采集失败`
 - **原因**：可选数据模块（`stockintel market` / `position` / `watch`）取数失败，或未安装 akshare（`pip install -e .[data]`）。
@@ -52,8 +62,8 @@
 - **处理**：这是核对在起作用。核对源数据；不要为了「让报告干净」去改核对容差。
 
 ### `未能从 review 文本解析出可核对数字`
-- **原因**：review 写法与自查正则不匹配（自查覆盖有限，见 README 已知限制）。
-- **处理**：按 `docs/ARCHITECTURE.md` 的固定四行格式写 review；或人工核对该段。本项未核对会如实列出，不会假装通过。
+- **原因**：review 写法与自查正则不匹配（自查覆盖范围有限：只解析固定四行结构里的关键数字，参考 `src/stockintel/llm/review.py` 的提示词与 `examples/review_example.md`）。
+- **处理**：按 `stockintel review` 的固定四行格式写 review；或人工核对该段。本项未核对会如实列出，不会假装通过。
 
 ## 仍然解决不了
 

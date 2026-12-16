@@ -4,15 +4,17 @@
 
 | 环节 | 免费来源 | 限制 |
 |---|---|---|
-| 行情 | AkShare 开源库 + 东财公开接口 | 免费接口有频率限制；不保证实时性 |
+| 行情 | AkShare 开源库 + 东财 / 新浪公开接口（市场实验室只用 Python 标准库访问公开接口） | 免费接口有频率限制；不保证实时性 |
 | LLM | NVIDIA Nemotron 3 Ultra 550B（NVIDIA NIM 经 Magpie；备选 LongCat `magpie/longcat/LongCat-2.5`，用 `--model` 指定） | 免费额度有限，耗尽即停；约 20 秒/次 |
 | 运行 | 本地电脑 / 免费云机（如 InstaBox 免费套餐） | 免费云机按量休眠，不适合 24 小时服务 |
 | 依赖 | Python 标准库 | 无 |
 
 ## 额度耗尽时会发生什么
 
-- `llm/review_lean.py`：模型调用失败即报错退出，不写报告，不静默换模型
-- `report/build_report.py`：纯组装，不调模型，不受影响
+- `stockintel review`：模型调用失败即报错退出，不写报告，不静默换模型
+- `stockintel build`：纯组装，不调模型，不受影响
+- `stockintel demo`：使用内置合成示例，不联网、不调模型，完全离线
+- 旧的 v1 入口 `python llm/review_lean.py` 与 `python report/build_report.py` 仍兼容保留
 - 恢复办法：等额度恢复，或用 `--model` 指定另一个免费模型
 
 ## 什么情况下会花钱

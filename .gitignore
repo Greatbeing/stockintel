@@ -1,11 +1,14 @@
 logs/
 __pycache__/
 *.pyc
+.coverage
+.ruff_cache/
 /data/
 config.yaml
 .env
 *.log
 examples/.build/
+stockintel-demo/
 *.egg-info/
 build/
 dist/

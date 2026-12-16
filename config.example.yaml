@@ -17,9 +17,10 @@ inputs:
   review: data/review_20261106.md
   buy_signals: data/buy_signals_20261106.csv
   # 可选：市场环境（第零节）、持仓排雷与行业位置（四之二节）、明日观察（五节）
-  # market: data/market_20261106.json
-  # position: data/position_20261106.json
-  # watch: data/watch_20261106.json
+  # 默认输出目录为 data/facts/（与市场实验室快照 data/market_*.json 分开，避免同名覆盖）
+  # market: data/facts/market_20261106.json
+  # position: data/facts/position_20261106.json
+  # watch: data/facts/watch_20261106.json
 
 output:
   report: data/report_20261106.md

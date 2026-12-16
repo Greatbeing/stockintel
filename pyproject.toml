@@ -13,9 +13,13 @@ dependencies = []  # 核心层零第三方依赖
 
 [project.optional-dependencies]
 data = ["akshare>=1.12"]
+dev = ["ruff>=0.6"]
 
 [project.scripts]
 stockintel = "stockintel.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+stockintel = ["demo_data/*"]

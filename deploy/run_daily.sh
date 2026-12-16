@@ -27,11 +27,12 @@ export PYTHONIOENCODING=utf-8
 
 VERIFY="$RESULTS_DIR/verify_${DATE}.json"
 REVIEW="$RESULTS_DIR/review_${DATE}.md"
-MARKET="$RESULTS_DIR/market_${DATE}.json"
-POSITION="$RESULTS_DIR/position_${DATE}.json"
-WATCH="$RESULTS_DIR/watch_${DATE}.json"
+FACTS_DIR="$RESULTS_DIR/facts"
+MARKET="$FACTS_DIR/market_${DATE}.json"
+POSITION="$FACTS_DIR/position_${DATE}.json"
+WATCH="$FACTS_DIR/watch_${DATE}.json"
 LOG="logs/run_${DATE}.log"
-mkdir -p logs "$RESULTS_DIR"
+mkdir -p logs "$RESULTS_DIR" "$FACTS_DIR"
 exec > >(tee -a "$LOG") 2>&1
 
 echo "stockintel daily start date=$DATE model=$MODEL"
@@ -87,9 +88,9 @@ inputs:
   verify: verify_${DATE}.json
   review: review_${DATE}.md
   buy_signals: buy_signals_${DATE}.csv
-  market: market_${DATE}.json
-  position: position_${DATE}.json
-  watch: watch_${DATE}.json
+  market: facts/market_${DATE}.json
+  position: facts/position_${DATE}.json
+  watch: facts/watch_${DATE}.json
 
 output:
   report: report_${DATE}.md

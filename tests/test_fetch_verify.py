@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """fetch_verify（contrib 数据层参考实现）测试：纯计算部分，不联网。"""
-import json
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 

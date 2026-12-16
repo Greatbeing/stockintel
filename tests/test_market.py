@@ -181,7 +181,10 @@ class TestBeijingTime(unittest.TestCase):
     def test_session_labels(self):
         from datetime import datetime
         from market import collect
-        tue = lambda h, m: datetime(2026, 12, 15, h, m)
+
+        def tue(h, m):
+            return datetime(2026, 12, 15, h, m)
+
         self.assertEqual(collect._session_now(tue(9, 0)), "盘前")
         self.assertEqual(collect._session_now(tue(9, 30)), "盘中")
         self.assertEqual(collect._session_now(tue(12, 0)), "午间休市")
@@ -370,6 +373,27 @@ class TestRender(unittest.TestCase):
             index = (Path(tmp) / "site" / "index.html").read_text(encoding="utf-8")
             self.assertIn('href="watch.html"', index)
             self.assertIn("八个面板", index)
+
+    def test_render_uses_explicit_source_labels(self):
+        snap = self._snapshot()
+        snap["data_sources"] = {"all_a": "eastmoney", "industry": "eastmoney"}
+        html = build_html.render(snap)
+        self.assertIn("逐票样本来自东方财富", html)
+        self.assertIn("东方财富行业字段（逐票聚合）", html)
+        self.assertNotIn("逐票样本来自新浪", html)
+
+    def test_breadth_panel_handles_missing_score_and_labels(self):
+        from market import build_site
+        snap = self._snapshot()
+        snap["regime"]["score"] = None
+        snap["regime"]["label"] = {"name": "无法判定", "hint": ""}
+        snap["market"]["breadth"]["adv_ratio"] = None
+        snap["market"]["amount_ratio"] = None
+        snap["data_sources"] = {"all_a": "sina", "industry": "sina"}
+        html = build_site.panel_breadth(snap)
+        self.assertIn("状态分 — · 无法判定", html)
+        self.assertIn("上涨占比 —", html)
+        self.assertIn("样本来自新浪", html)
 
 
 if __name__ == "__main__":
