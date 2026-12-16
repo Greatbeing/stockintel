@@ -81,24 +81,48 @@ class TestSourceAccounting(unittest.TestCase):
         def fetch_one(secid):
             calls.append(secid)
             raise _fail("ETF·" + secid)
-        rows, recs, warns = collect.fetch_etfs(config.ETFS, fetch_one, 2)
-        self.assertEqual(len(calls), 2)
+        rows, recs, warns = collect.fetch_etfs(config.ETFS, fetch_one, 2, retry_delay=0)
+        # 前 2 只失败触发熔断;每只恰好一条记录不变;补抓只探测 1 只(被跳过的首只)仍失败
+        # 即收尾,不再逐只空等 -> 共 3 次调用、3 条失败告警(首轮 2 只+探测 1 只)+1 条熔断告警。
+        self.assertEqual(len(calls), 3)
         self.assertEqual(rows, [])
-        self.assertEqual(len(recs), len(config.ETFS))       # 每只恰好一条记录
+        self.assertEqual(len(recs), len(config.ETFS))
         self.assertTrue(all(not r["ok"] for r in recs))
-        self.assertEqual(len(warns), 3)
+        self.assertEqual(len(warns), 4)
+        self.assertTrue(any("熔断" in w for w in warns))
 
-    def test_etf_success_resets_streak(self):
-        seq = iter([False, True, False, True, False, True, True, True, True, True])
+    def test_etf_success_resets_streak_and_retry_recovers(self):
+        fail_once = {config.ETFS[i][0] for i in (0, 2, 4)}
+        seen: set[str] = set()
 
         def fetch_one(secid):
-            if next(seq):
-                return {"f43": 1000, "f84": 1e8}, sources.SourceRecord(name="ETF·" + secid, url="u", ok=True)
-            raise _fail("ETF·" + secid)
-        rows, recs, warns = collect.fetch_etfs(config.ETFS, fetch_one, 2)
-        self.assertEqual(len(rows), 7)
-        self.assertEqual(sum(1 for r in recs if r["ok"]), 7)
-        self.assertEqual(len(warns), 3)
+            if secid in fail_once and secid not in seen:
+                seen.add(secid)
+                raise _fail("ETF·" + secid)
+            return {"f43": 1000, "f84": 1e8}, sources.SourceRecord(
+                name="ETF·" + secid, url="u", ok=True)
+        rows, recs, warns = collect.fetch_etfs(config.ETFS, fetch_one, 2, retry_delay=0)
+        # 成功交错重置连续失败计数,不触发熔断;补抓把 3 只首轮失败全部恢复 -> 无告警。
+        self.assertEqual(len(rows), len(config.ETFS))
+        self.assertEqual(sum(1 for r in recs if r["ok"]), len(config.ETFS))
+        self.assertEqual(warns, [])
+        self.assertFalse(any(r.get("error") == "熔断跳过" for r in recs))
+
+    def test_etf_transient_outage_recovers_on_retry_pass(self):
+        state = {"calls": 0}
+
+        def fetch_one(secid):
+            state["calls"] += 1
+            if state["calls"] <= 2:      # 开头短时 502:前 2 只失败并触发熔断,其余被跳过
+                raise _fail("ETF·" + secid)
+            return {"f43": 1000, "f84": 1e8}, sources.SourceRecord(
+                name="ETF·" + secid, url="u", ok=True)
+        rows, recs, warns = collect.fetch_etfs(config.ETFS, fetch_one, 2, retry_delay=0)
+        # 探测(首只被跳过的 ETF)成功后继续补抓全部被跳过者 -> 10 只齐全、无残留告警。
+        self.assertEqual(len(rows), len(config.ETFS))
+        self.assertEqual([r[0] for r in rows], [s for s, _ in config.ETFS])  # 保持池顺序
+        self.assertEqual(warns, [])
+        self.assertEqual(sum(1 for r in recs if r["ok"]), len(config.ETFS))
 
     def test_em_missing_page_is_refetched_and_counted_once(self):
         state = {"p2": 0}

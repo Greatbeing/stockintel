@@ -38,7 +38,8 @@ stockintel demo [--dir DIR] [--force] → 示例目录 + .build/report.md / .htm
 ```
 market/collect.py   采集编排：全A/指数/行业/涨跌停/两融/国债/ETF → data/market_YYYYMMDD.json
 market/history.py   data/market_history.jsonl 读写、按日期去重、PE/PB/ERP 历史分位与近 60 样本轨迹
-market/build_site.py 8 面板站点 + 首页开放数据（data/market_snapshot.json / data/market_history.jsonl）
+market/backfill.py  旧快照回填进历史样本（默认预览，--apply 才写入）
+market/build_site.py 8 面板站点 + 首页开放数据（data/ 快照/历史 JSONL+CSV、sha256 数据说明、schema、feed.xml RSS、sitemap）
 .github/workflows/pages.yml  工作日定时采集；从 market-history 分支恢复样本 → 采集 → 构建 → 变化时提交推送
 ```
 

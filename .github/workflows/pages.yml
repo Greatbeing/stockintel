@@ -6,10 +6,11 @@ on:
   workflow_dispatch:
   schedule:
     # 工作日收盘后刷新市场实验室数据（北京时间 = UTC+8）
-    # 主定时 16:17、备用 18:47：错开整点/半点，降低 GitHub 定时调度延迟/丢跑的影响；
-    # 备用定时若发现线上已是当日数据会跳过采集与部署（见 build 里的 guard）。
+    # 主定时 16:17、备用 18:47、兜底 20:37：错开整点/半点，降低 GitHub 定时调度延迟/丢跑的影响；
+    # 后两个定时若发现线上已是当日数据会跳过采集与部署（见 build 里的 guard），几乎零成本。
     - cron: "17 8 * * 1-5"
     - cron: "47 10 * * 1-5"
+    - cron: "37 12 * * 1-5"
 
 permissions:
   # contents: write 仅用于把 data/market_history.jsonl 持久化到独立分支 market-history
@@ -92,6 +93,10 @@ jobs:
           test -f _site/examples/report.html
           test -f _site/data/market_snapshot.json
           test -f _site/data/market_history.jsonl
+          test -f _site/data/market_history.csv
+          test -f _site/data/README.md
+          test -f _site/feed.xml
+          test -f _site/sitemap.xml
       - name: Persist market history
         if: steps.guard.outputs.skip != '1'
         # 历史样本写入独立分支 market-history；任何失败只告警，不阻断站点部署

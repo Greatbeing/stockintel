@@ -86,37 +86,73 @@ def _cache_usable(cached: dict) -> bool:
     return all(rec.get("ok") for rec in records)
 
 
-def fetch_etfs(etfs, fetch_one, breaker: int):
-    """逐只取 ETF 份额;连续 breaker 只失败即熔断,其余记为失败跳过,不再逐只空等重试。
+def fetch_etfs(etfs, fetch_one, breaker: int, retry_delay: float = 3.0):
+    """逐只取 ETF 份额;连续 breaker 只失败即熔断跳过其余,第一遍后做探测式补抓。
 
-    返回 (成功行, 来源记录, 告警),每只 ETF 恰好一条来源记录。
+    东财 502 多为短时抖动:第一遍结束后隔 retry_delay 秒补抓未成功的 ETF。
+    先探测一只(优先被熔断跳过、从未试过的),仍失败说明接口整体不可用,立即收尾,
+    不再逐只空等;探测成功才继续补抓其余(补抓优先顺序:被跳过的在前)。
+    补抓成功原地替换失败记录,每只 ETF 恰好一条来源记录;告警只按最终结果生成。
+    返回 (成功行, 来源记录, 告警)。
     """
-    rows: list[tuple[str, str, dict]] = []
-    records: list[dict] = []
-    warns: list[str] = []
-    skipped: list[str] = []
+    records: list[dict | None] = [None] * len(etfs)
+    rows_by_idx: dict[int, tuple[str, str, dict]] = {}
+    failures: dict[int, tuple[str, Exception]] = {}
+    skipped: list[int] = []
     streak = 0
-    for secid, name in etfs:
-        if breaker and streak >= breaker:
-            skipped.append(name)
-            records.append({"name": "ETF·%s" % secid, "url": "", "ok": False, "http": None,
-                            "bytes": 0, "ms": 0, "rows": 0, "error": "熔断跳过",
-                            "fetched_at": "", "attempts": 0})
-            continue
+
+    def attempt(idx: int) -> bool:
+        secid, name = etfs[idx]
         try:
             data, rec = fetch_one(secid)
         except src.SourceError as exc:
-            streak += 1
-            _record_failure(records, warns, exc, "ETF %s 失败" % name)
-            continue
-        streak = 0
-        records.append(rec.as_dict())
+            record = getattr(exc, "record", None)
+            if hasattr(record, "as_dict"):
+                records[idx] = record.as_dict()
+            elif record:
+                records[idx] = dict(record)
+            else:
+                records[idx] = {"name": "ETF·%s" % secid, "url": "", "ok": False, "http": None,
+                                "bytes": 0, "ms": 0, "rows": 0, "error": str(exc),
+                                "fetched_at": "", "attempts": 0}
+            failures[idx] = ("ETF %s 失败" % name, exc)
+            return False
+        records[idx] = rec.as_dict()
+        failures.pop(idx, None)
         if data:
-            rows.append((secid, name, data))
-    if skipped:
+            rows_by_idx[idx] = (secid, name, data)
+        return True
+
+    for idx in range(len(etfs)):
+        if breaker and streak >= breaker:
+            skipped.append(idx)
+            records[idx] = {"name": "ETF·%s" % etfs[idx][0], "url": "", "ok": False, "http": None,
+                            "bytes": 0, "ms": 0, "rows": 0, "error": "熔断跳过",
+                            "fetched_at": "", "attempts": 0}
+            continue
+        if attempt(idx):
+            streak = 0
+        else:
+            streak += 1
+
+    pending = [i for i in range(len(etfs)) if i not in rows_by_idx]
+    if pending:
+        if retry_delay > 0:
+            time.sleep(retry_delay)
+        skipped_set = set(skipped)
+        pending.sort(key=lambda i: (0 if i in skipped_set else 1, i))
+        for pos, idx in enumerate(pending):
+            if attempt(idx):
+                continue
+            if pos == 0:
+                break  # 探测仍失败:接口整体不可用,收尾,不再逐只空等
+
+    rows = [rows_by_idx[i] for i in sorted(rows_by_idx)]
+    warns = ["%s: %s" % (failures[i][0], failures[i][1]) for i in sorted(failures)]
+    if skipped and failures:
         warns.append("ETF 熔断: 连续 %d 只失败, 跳过其余 %d 只(%s)" % (
-            breaker, len(skipped), "、".join(skipped)))
-    return rows, records, warns
+            breaker, len(skipped), "、".join(etfs[i][1] for i in skipped)))
+    return rows, [r for r in records if r is not None], warns
 
 
 def _previous_etf(history: list[dict], trade_date: str) -> dict | None:

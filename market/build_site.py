@@ -9,9 +9,15 @@
 
 from __future__ import annotations
 
+import csv
+import hashlib
+import io
 import json
 import shutil
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 from .build_html import CSS, all_a_source_label, esc, industry_source_label, num, pct
 from . import config, history as hist
@@ -93,9 +99,10 @@ def page(title: str, body: str, active: str = "", description: str = "") -> str:
 <meta property="og:description" content="{esc(desc)}">
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#1d3f66">
+<link rel="alternate" type="application/rss+xml" title="stockintel 市场实验室订阅源" href="feed.xml">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231d3f66'/%3E%3Cpath d='M3 11l3-4 3 2 4-6' stroke='%23fff' fill='none' stroke-width='1.6'/%3E%3C/svg%3E">
 <title>{esc(title)}</title><style>{CSS}{EXTRA_CSS}</style></head>
-<body><div class="wrap">
+<body><a class="skip" href="#main">跳到正文</a><div class="wrap" id="main">
 <nav class="topnav"><a class="home" href="index.html">stockintel · 市场实验室</a>{nav}
 <a class="nav chart" href="chart.html">K 线</a>
 </nav>
@@ -149,6 +156,9 @@ EXTRA_CSS = """
 .kv .item .spark{margin:6px 0 4px;max-width:100%;height:auto}
 .progress{height:6px;border-radius:3px;background:var(--bar);overflow:hidden;margin-top:6px}
 .progress i{display:block;height:100%;background:var(--accent)}
+.skip{position:absolute;left:-9999px;top:8px;z-index:9;background:var(--card);color:var(--ink);
+  border:1px solid var(--accent);border-radius:8px;padding:8px 12px;text-decoration:none}
+.skip:focus{left:8px}
 """
 
 CURRENT: dict = {}
@@ -306,6 +316,12 @@ def panel_breadth(snap: dict) -> str:
      "交易所口径" if lim.get("method") == "exchange" else "近似口径"),
     ("最高连板", f"{lim.get('max_streak', 1)} 板", "连板高度"),
 ])}
+{_history_trend_html(snap, [
+    ("状态分", "regime_score", "", 1),
+    ("上涨占比（%）", "adv_ratio", "%", 1),
+    ("两市成交额（亿）", "amount_yi", "", 0),
+    ("沪深300量能比", "amount_ratio", "x", 2),
+])}
 {triggers([
     "上涨占比低于 <b>40%</b>：宽度因子得分低于 40；高于 <b>60%</b>：宽度因子得分高于 60（满分 100，中性 50）。",
     f"沪深300 收盘相对 20 日线（当前 MA20 {num(hs300.get('ma20'))}）与 60 日线（当前 MA60 {num(hs300.get('ma60'))}）："
@@ -406,6 +422,20 @@ def _trend_block(title: str, tail: list[dict], key: str, unit: str = "", digits:
         f'<polyline points="{coords}" fill="none" stroke="var(--accent)" stroke-width="1.8"/></svg>'
         f'<div class="s">{esc(pts[0][0])} → {esc(pts[-1][0])} · 最低 {lo:,.{digits}f}{unit} · '
         f'最高 {hi:,.{digits}f}{unit} · 最新 {values[-1]:,.{digits}f}{unit}</div></div>')
+
+
+def _history_trend_html(snap: dict, series: list[tuple[str, str, str, int]]) -> str:
+    """用快照内嵌的近 60 个历史样本画轨迹;样本不足 2 天时返回空串(诚实留白)。"""
+    mh = snap.get("market_history") or {}
+    tail = mh.get("tail") or []
+    if len(tail) < 2:
+        return ""
+    blocks = "".join(_trend_block(title, tail, key, unit=unit, digits=digits)
+                     for title, key, unit, digits in series)
+    return ('<h2><em>轨迹</em>近 %d 个样本（共 %d 天）</h2>' % (len(tail), mh.get("samples", 0))
+            + '<div class="kv">' + blocks + '</div>'
+            + '<div class="note">轨迹取最近 %d 个交易日样本，缺失值不补点；口径与当日读数一致，'
+              '状态分只作描述、不作择时依据。</div>' % len(tail))
 
 
 def panel_valuation(snap: dict) -> str:
@@ -568,6 +598,10 @@ def panel_rates(snap: dict) -> str:
 {curve_html}
 <h2><em>杠杆</em>两融资金</h2>
 {margin_html}
+{_history_trend_html(snap, [
+    ("两融余额（亿）", "margin_balance_yi", "", 0),
+    ("中国10Y国债（%）", "cn_10y", "%", 2),
+])}
 <h2><em>外资</em>北向资金</h2>
 <div class="banner warn">{esc(nb.get("reason", "未提供"))}</div>
 <div class="note">这一格是刻意留白的：交易所停止披露后，很多站点仍在用"上一期数值"或"估算值"充数，
@@ -915,23 +949,229 @@ INDEX_DESCRIPTION = (
 )
 
 
+SITE_BASE = "https://greatbeing.github.io/stockintel"
+HISTORY_CSV_COLUMNS = (
+    "date", "pe_median", "pb_median", "below_book_ratio", "adv_ratio", "amount_yi",
+    "amount_ratio", "erp", "regime_score", "limit_up", "limit_down",
+    "margin_balance_yi", "cn_10y", "etf_count", "etf_shares_json",
+)
+_HISTORY_FIELD_DESCS = {
+    "date": "交易日 YYYY-MM-DD",
+    "pe_median": "全 A 中位 PE(TTM,剔除亏损与极端值);缺失为 null",
+    "pb_median": "全 A 中位 PB;缺失为 null",
+    "below_book_ratio": "破净率(%),PB<1 占比",
+    "adv_ratio": "上涨占比(%),上涨家数/有效样本",
+    "amount_yi": "两市成交额(亿),逐票求和",
+    "amount_ratio": "沪深300 成交量/20 日均量",
+    "erp": "股债相对溢价(%),100/中位PE-10Y国债收益率;缺失为 null",
+    "regime_score": "状态分(0-100),规则化权重结果,仅作描述",
+    "limit_up": "涨停家数", "limit_down": "跌停家数",
+    "margin_balance_yi": "两融余额(亿);当日未披露为 null",
+    "cn_10y": "中国10年期国债收益率(%);缺失为 null",
+    "etf": "宽基 ETF 份额(yi 份)映射,secid->份额;当日不可用为空对象",
+}
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_history_csv(rows: list[dict], target: Path) -> None:
+    """历史样本 JSONL -> CSV(utf-8-sig,Excel 可直开);缺失留空,不补 0。"""
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=HISTORY_CSV_COLUMNS, lineterminator="\n")
+    writer.writeheader()
+    for row in rows:
+        etf = row.get("etf") or {}
+        out_row = {key: row.get(key) for key in HISTORY_CSV_COLUMNS
+                   if key not in ("etf_count", "etf_shares_json")}
+        out_row["etf_count"] = len(etf) if isinstance(etf, dict) else 0
+        out_row["etf_shares_json"] = json.dumps(etf, ensure_ascii=False, separators=(",", ":"))
+        writer.writerow(out_row)
+    with open(target, "w", encoding="utf-8-sig", newline="") as fh:
+        fh.write(buf.getvalue())
+
+
+def _data_schema(snap: dict) -> dict:
+    return {
+        "version": snap.get("schema", "stockintel.market/1"),
+        "trade_date": snap.get("trade_date"),
+        "generated_at": snap.get("generated_at"),
+        "snapshot_fields": {
+            "trade_date": "数据日(YYYY-MM-DD)",
+            "generated_at": "生成时间(北京时间)",
+            "coverage": "本次采集覆盖:全A行数、来源成功数、因子覆盖",
+            "data_sources": "本次全A与行业分类的实际来源(eastmoney/sina)",
+            "market": "市场读数:宽度/估值/涨跌停/指数/行业/商品/外汇/两融/国债/ERP/ETF/新鲜度",
+            "regime": "状态分:score/label/factors/coverage(只作描述,不构成择时或配置建议)",
+            "backtest": "策略离线检验结果(可能为 null)",
+            "sources": "逐条来源记录:名称/URL/状态/耗时/行数/错误",
+            "warnings": "采集告警列表",
+            "history_samples": "历史样本天数(按交易日去重)",
+            "market_history": "自建历史视图:samples/need/ready/percentiles/tail(近60样本)",
+        },
+        "history_fields": _HISTORY_FIELD_DESCS,
+        "history_csv_columns": list(HISTORY_CSV_COLUMNS),
+        "missing_policy": "缺失写 null(JSONL)或空单元格(CSV),不补 0、不插补。",
+    }
+
+
+def _data_readme(snap: dict, files: list[tuple[str, str]]) -> str:
+    lines = [
+        "# stockintel 市场实验室 · 开放数据",
+        "",
+        f"- 数据日:{snap.get('trade_date')} · 生成时间:{snap.get('generated_at')}",
+        "- 本目录为站点生成的公开副本,供下载复核:页面全部数字来自同源快照,可自行复算。",
+        "",
+        "## 文件与 sha256",
+        "",
+        "| 文件 | sha256 |",
+        "| --- | --- |",
+    ]
+    lines += [f"| {name} | `{digest}` |" for name, digest in files]
+    lines += [
+        "",
+        "## 历史样本字段(JSONL 每行一个交易日,CSV 同源平铺;etf 份额在 CSV 中为 JSON 字符串列)",
+        "",
+    ]
+    lines += [f"- `{key}`:{desc}" for key, desc in _HISTORY_FIELD_DESCS.items()]
+    lines += [
+        "",
+        "## 口径",
+        "",
+        "- 缺失就是缺失:null/空,不补 0;样本不足不给历史分位。",
+        "- 状态分是规则化权重结果,只作状态描述,不构成择时或配置建议。",
+        "- 全站由一份快照生成;历史样本在本机写入 data/market_history.jsonl,线上由 "
+        "GitHub Actions 持久化到独立分支 market-history。",
+        "",
+        "## 复算",
+        "",
+        "```bash",
+        "python -m market.collect                 # 采集当日快照与历史样本",
+        "python -m market.build_site data/market_YYYYMMDD.json --out _site",
+        "```",
+        "",
+        "字段的机器可读定义见同目录 `schema.json`。",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def _publish_data(snapshot_path: Path, out: Path) -> dict:
-    """把本次快照与历史样本复制到站点 data/ 下，供下载与复核。"""
+    """把本次快照与历史样本复制到站点 data/ 下,并生成 CSV/字段定义/数据说明(含 sha256)。"""
     data_dir = out / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     info: dict = {}
+    published: list[tuple[str, str]] = []
+
+    def register(key: str, path: Path, href: str, rows: int | None = None) -> None:
+        entry = {"href": href, "name": path.name, "kb": round(path.stat().st_size / 1024, 1)}
+        if rows is not None:
+            entry["rows"] = rows
+        info[key] = entry
+        if key != "readme":
+            published.append((path.name, _sha256_file(path)))
+
     target = data_dir / "market_snapshot.json"
     shutil.copyfile(snapshot_path, target)
-    info["snapshot"] = {"href": "data/market_snapshot.json", "name": target.name,
-                        "kb": round(target.stat().st_size / 1024, 1)}
+    register("snapshot", target, "data/market_snapshot.json")
+
     hist_src = snapshot_path.parent / hist.FILENAME
     if hist_src.is_file():
         htarget = data_dir / hist.FILENAME
         shutil.copyfile(hist_src, htarget)
-        rows = sum(1 for line in htarget.read_text(encoding="utf-8").splitlines() if line.strip())
-        info["history"] = {"href": "data/" + hist.FILENAME, "name": hist.FILENAME,
-                           "rows": rows, "kb": round(htarget.stat().st_size / 1024, 1)}
+        rows = hist.load_history(htarget)
+        register("history", htarget, "data/" + hist.FILENAME, rows=len(rows))
+        csv_target = data_dir / "market_history.csv"
+        _write_history_csv(rows, csv_target)
+        register("csv", csv_target, "data/market_history.csv", rows=len(rows))
+
+    snap = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    schema_target = data_dir / "schema.json"
+    schema_target.write_text(json.dumps(_data_schema(snap), ensure_ascii=False, indent=2) + "\n",
+                             encoding="utf-8")
+    register("schema", schema_target, "data/schema.json")
+
+    readme_target = data_dir / "README.md"
+    readme_target.write_text(_data_readme(snap, published), encoding="utf-8")
+    info["readme"] = {"href": "data/README.md", "name": readme_target.name,
+                      "kb": round(readme_target.stat().st_size / 1024, 1)}
     return info
+
+
+def _x(value) -> str:
+    return xml_escape(str(value), {'"': "&quot;", "'": "&apos;"})
+
+
+def _rss_date(date_str, hour: int = 16) -> str:
+    tz = timezone(timedelta(hours=8))
+    try:
+        parsed = datetime.strptime(str(date_str)[:10], "%Y-%m-%d")
+    except ValueError:
+        return format_datetime(datetime.now(tz))
+    return format_datetime(parsed.replace(hour=hour, tzinfo=tz))
+
+
+def _fmt_num(value, digits: int = 1, suffix: str = "") -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return f"{value:,.{digits}f}{suffix}"
+    return "缺失"
+
+
+def _write_feed(out: Path, snap: dict) -> Path:
+    """RSS 订阅源:历史样本每个交易日一条(取状态分与估值读数);无历史时用当日快照。"""
+    tail = (snap.get("market_history") or {}).get("tail") or []
+    items: list[dict] = []
+    for row in reversed(tail):
+        date = str(row.get("date") or "")
+        desc = (f"状态分 {_fmt_num(row.get('regime_score'))};全A中位PE {_fmt_num(row.get('pe_median'), 2)};"
+                f"ERP {_fmt_num(row.get('erp'), 2, '%')};上涨占比 {_fmt_num(row.get('adv_ratio'), 1, '%')};"
+                f"两市成交额 {_fmt_num(row.get('amount_yi'), 0)} 亿。缺失读数不补 0,只作状态描述。")
+        items.append({"date": date, "title": f"市场实验室 {date}:状态分 {_fmt_num(row.get('regime_score'))}",
+                      "desc": desc})
+    if not items:
+        regime = snap.get("regime") or {}
+        label = (regime.get("label") or {}).get("name", "")
+        items.append({"date": str(snap.get("trade_date") or ""),
+                      "title": f"市场实验室 {snap.get('trade_date')}:状态分 "
+                               f"{_fmt_num(regime.get('score'))}({label})",
+                      "desc": "当日快照生成的订阅条目;历史样本积累后将逐日追加。"})
+    body_items = "".join(
+        f"<item><title>{_x(it['title'])}</title><link>{_x(SITE_BASE + '/')}</link>"
+        f"<guid isPermaLink=\"false\">stockintel-{_x(it['date'])}</guid>"
+        f"<pubDate>{_rss_date(it['date'])}</pubDate><description>{_x(it['desc'])}</description></item>"
+        for it in items)
+    xml = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+           '<rss version="2.0"><channel>'
+           '<title>stockintel 市场实验室</title>'
+           f'<link>{_x(SITE_BASE + "/")}</link>'
+           '<description>逐日市场状态读数:状态分、估值、宽度与成交额(缺失不补 0,只作描述)。</description>'
+           '<language>zh-CN</language>'
+           f'<lastBuildDate>{_rss_date(snap.get("generated_at"))}</lastBuildDate>'
+           f'{body_items}</channel></rss>\n')
+    path = out / "feed.xml"
+    path.write_text(xml, encoding="utf-8")
+    return path
+
+
+def _write_sitemap(out: Path, snap: dict) -> Path:
+    pages = ["index.html"] + [f"{p['id']}.html" for p in PANELS]
+    if (out / "chart.html").is_file():
+        pages.append("chart.html")
+    trade_date = str(snap.get("trade_date") or "")
+    lastmod = f"<lastmod>{trade_date}</lastmod>" if len(trade_date) == 10 else ""
+    urls = "".join(f"<url><loc>{SITE_BASE}/{name}</loc>{lastmod}</url>" for name in pages)
+    xml = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+           f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n')
+    path = out / "sitemap.xml"
+    path.write_text(xml, encoding="utf-8")
+    return path
+
+
+def _write_robots(out: Path) -> Path:
+    path = out / "robots.txt"
+    path.write_text(f"User-agent: *\nAllow: /\nSitemap: {SITE_BASE}/sitemap.xml\n", encoding="utf-8")
+    return path
 
 
 def render_index(snap: dict, downloads: dict | None = None) -> str:
@@ -960,6 +1200,29 @@ def render_index(snap: dict, downloads: dict | None = None) -> str:
             f'<li><a href="{esc(hist_dl["href"])}" download>历史样本 JSONL</a>'
             f'（{esc(hist_dl["name"])}，{hist_dl.get("rows", 0)} 条，{hist_dl["kb"]:.1f} KB）：'
             '每个交易日一行，用于估值分位、ETF 份额环比与后续复核。</li>')
+    csv_dl = downloads.get("csv")
+    if csv_dl:
+        dl_items.append(
+            f'<li><a href="{esc(csv_dl["href"])}" download>历史样本 CSV</a>'
+            f'（{esc(csv_dl["name"])}，{csv_dl.get("rows", 0)} 条，{csv_dl["kb"]:.1f} KB）：'
+            '与 JSONL 同源平铺，空单元格表示当日缺失（不补 0），Excel 可直接打开。</li>')
+    readme_dl = downloads.get("readme")
+    if readme_dl:
+        dl_items.append(
+            f'<li><a href="{esc(readme_dl["href"])}" download>数据说明与校验</a>'
+            f'（{esc(readme_dl["name"])}，{readme_dl["kb"]:.1f} KB）：'
+            '文件清单与 sha256、字段口径与复算命令，下载后可核对文件完整性。</li>')
+    schema_dl = downloads.get("schema")
+    if schema_dl:
+        dl_items.append(
+            f'<li><a href="{esc(schema_dl["href"])}" download>字段定义</a>'
+            f'（{esc(schema_dl["name"])}，{schema_dl["kb"]:.1f} KB）：'
+            '快照与历史样本的机器可读字段说明。</li>')
+    feed_dl = downloads.get("feed")
+    if feed_dl:
+        dl_items.append(
+            f'<li><a href="{esc(feed_dl["href"])}">RSS 订阅</a>（feed.xml）：'
+            '每个交易日一条状态分与估值读数（取自历史样本），可用订阅阅读器跟踪更新。</li>')
     if not dl_items:
         dl_items.append('<li>本次构建未发布数据文件；运行 <code>python -m market.build_site</code> '
                         '会在站点 <code>data/</code> 目录下生成快照与历史样本。</li>')
@@ -1004,6 +1267,7 @@ def build(snapshot_path: str | Path, out_dir: str | Path | None = None) -> list[
     out = Path(out_dir) if out_dir else snapshot_path.parent / "site"
     out.mkdir(parents=True, exist_ok=True)
     downloads = _publish_data(snapshot_path, out)
+    downloads["feed"] = {"href": "feed.xml", "name": "feed.xml"}
     renderers = {
         "breadth": panel_breadth, "rotation": panel_rotation, "valuation": panel_valuation,
         "rates": panel_rates, "cross": panel_cross, "backtest": panel_backtest,
@@ -1020,13 +1284,16 @@ def build(snapshot_path: str | Path, out_dir: str | Path | None = None) -> list[
     index_path = out / "index.html"
     index_path.write_text(render_index(snap, downloads), encoding="utf-8")
     written.append(index_path)
-    for key in ("snapshot", "history"):
+    for key in ("snapshot", "history", "csv", "schema", "readme"):
         item = downloads.get(key)
         if item:
             written.append(out / item["href"])
     # 交互式 K 线页(依赖 market/web 下安装的 Vela;缺失时只跳过图表库文件)
     from . import chart_page
     written.extend(chart_page.build(snapshot_path, out))
+    written.append(_write_feed(out, snap))
+    written.append(_write_sitemap(out, snap))
+    written.append(_write_robots(out))
     return written
 
 

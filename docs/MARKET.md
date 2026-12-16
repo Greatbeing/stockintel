@@ -27,6 +27,10 @@ python -m market.serve --port 8791
 | `data/market_history.jsonl` | 每日一行历史样本（中位 PE/PB、破净率、上涨占比、成交额、量能比、ERP、状态分、涨跌停、两融、10Y 国债、ETF 份额）；按日期去重，用于历史分位与 ETF 环比 |
 | `data/site/data/market_snapshot.json` | 站点发布的本快照副本，供下载复核（`build_site` 自动复制） |
 | `data/site/data/market_history.jsonl` | 站点发布的历史样本副本（存在时复制），供下载复核 |
+| `data/site/data/market_history.csv` | 历史样本 CSV 平铺版（utf-8-sig，Excel 可直开；空单元格=当日缺失，不补 0） |
+| `data/site/data/README.md`、`schema.json` | 数据说明（文件 sha256、字段口径、复算命令）与机器可读字段定义 |
+| `data/site/feed.xml` | RSS 订阅源：每个交易日一条状态分与估值读数（取自历史样本） |
+| `data/site/sitemap.xml`、`robots.txt` | 搜索引擎发现文件 |
 
 > 命名注意：`data/market_YYYYMMDD.json` 是市场实验室快照；`stockintel market` 产出的市场环境事实文件（供日报第零节使用）默认写入 `data/facts/market_YYYYMMDD.json`，两者不要混用。快照里的 `data_sources` 字段记录本次全 A 与行业分类的实际来源。
 > 线上（GitHub Pages）把历史样本持久化在独立分支 `market-history`：每次构建前恢复、采集后仅在文件变化时提交，推送失败只告警不阻断部署；站点首页「开放数据」提供快照 JSON 与历史样本 JSONL 下载。
@@ -88,7 +92,9 @@ python -m market.serve --port 8791
 - 估值分位：当前值在全部已积累样本中的百分位（等值按半位计）；样本少于 `MIN_PERCENTILE_SAMPLES`（240）个交易日时显式 `available=false` 并给出当前样本数，不给估算值。
 - 估值因子：`分数 = 全 A 中位 PE 的历史分位`（0–100，分位越高表示相对历史越高）；满 240 天后参与状态分（权重 15%），不足时不参与，状态分只对可用因子归一化。
 - 线上持久化：`.github/workflows/pages.yml` 在采集前从 `market-history` 分支恢复样本、构建后仅在文件变化时提交并推送回该分支（用 `GIT_INDEX_FILE` + `commit-tree` 只改独立分支，不触碰 `main`）；推送失败输出 `::warning::` 并标 `continue-on-error: true`，部署照常进行。
-- 站点面板 03 展示 PE/PB/ERP 分位、样本进度条与近 60 个样本轨迹（内联 SVG，零 JS）；面板 07 的 ETF 净流入用同一份历史里的上一交易日份额计算。
+- 站点面板 03 展示 PE/PB/ERP 分位、样本进度条与近 60 个样本轨迹（内联 SVG，零 JS）；面板 01（状态分/上涨占比/成交额/量能比）与面板 04（两融余额/10Y 国债）复用同一轨迹组件，样本不足 2 天时诚实留白；面板 07 的 ETF 净流入用同一份历史里的上一交易日份额计算。
+- 本机攒下的旧快照可用 `python -m market.backfill`（见 `market/backfill.py`）回填进历史样本：默认只预览、加 `--apply` 才写入；只搬快照里已有的真实读数，坏快照跳过、同日去重。
+- 站点发布同时生成历史样本 CSV、带 sha256 的数据说明（`data/README.md`）、字段定义（`data/schema.json`）与 RSS 订阅源（`feed.xml`，每个交易日一条），首页「开放数据」区可下载/订阅。
 - 本地运行直接读写 `data/market_history.jsonl`；站点 `data/` 目录发布的副本（`market_snapshot.json` / `market_history.jsonl`）可用于离线复核。
 
 ## 回测方法
@@ -140,7 +146,7 @@ python -m unittest discover -s tests -v            # 全量离线单测
 python -m market.collect && python -m market.build_site data/market_YYYYMMDD.json
 ```
 
-估值分位需要 240 个交易日的 `market_history.jsonl` 才会启用。线上已由 GitHub Pages workflow 每个工作日收盘后自动采集，并把样本持久化到 `market-history` 分支；本地手动运行同样写入本地文件，建议每个交易日 15:30 后跑一次。
+估值分位需要 240 个交易日的 `market_history.jsonl` 才会启用。线上已由 GitHub Pages workflow 每个工作日收盘后自动采集（三个时段 16:17 主定时、18:47 备用、20:37 兜底，后两者由幂等 guard 在线上已是当日数据时跳过，几乎零成本），并把样本持久化到 `market-history` 分支；本地手动运行同样写入本地文件，建议每个交易日 15:30 后跑一次。
 Windows 可用任务计划程序、Linux/macOS 用 cron（如 `35 15 * * 1-5`）自行配置；采集失败不会覆盖历史，只记告警。
 东财断连时：失败请求计入「失败」并产生告警，ETF 连续 2 只失败即熔断跳过其余，避免逐只空等。
 

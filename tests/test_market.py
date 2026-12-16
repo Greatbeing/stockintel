@@ -402,8 +402,11 @@ class TestRender(unittest.TestCase):
         self.assertIn("样本不足（需 ≥240 个交易日，当前 1 天）", html)
         self.assertIn("1 / 240 天", html)
         self.assertNotIn('href="data/market_history.jsonl"', html)  # 旧快照没有历史块时不放死链
+        self.assertNotIn('<svg class="spark"', build_site.panel_breadth(snap))  # 无历史块不画轨迹
         tail = [{"date": "2026-12-%02d" % (i % 28 + 1), "pe_median": 30 + i * 0.1,
-                 "pb_median": 2 + i * 0.01, "erp": 1.5 + i * 0.01, "adv_ratio": 45 + i % 10}
+                 "pb_median": 2 + i * 0.01, "erp": 1.5 + i * 0.01, "adv_ratio": 45 + i % 10,
+                 "regime_score": 40 + i, "amount_yi": 15000 + i * 10, "amount_ratio": 0.9 + i * 0.01,
+                 "margin_balance_yi": 22000 + i, "cn_10y": 1.5 + i * 0.001}
                 for i in range(12)]
         snap["market_history"] = {
             "samples": 300, "need": 240, "remaining": 0, "ready": True,
@@ -422,6 +425,13 @@ class TestRender(unittest.TestCase):
         self.assertIn('href="data/market_history.jsonl"', html)
         self.assertIn("估值分位与估值因子已启用", html)
         self.assertNotIn("样本不足（需", html)
+        breadth_html = build_site.panel_breadth(snap)
+        self.assertIn("近 12 个样本（共 300 天）", breadth_html)
+        self.assertIn('<svg class="spark"', breadth_html)          # 状态分/上涨占比轨迹
+        self.assertIn("状态分</div>", breadth_html)
+        rates_html = build_site.panel_rates(snap)
+        self.assertIn("两融余额（亿）", rates_html)
+        self.assertIn('<svg class="spark"', rates_html)
 
     def test_site_build_publishes_open_data_and_meta(self):
         import tempfile
@@ -450,6 +460,36 @@ class TestRender(unittest.TestCase):
             self.assertTrue((out / "data" / "market_snapshot.json").is_file())
             self.assertEqual(
                 (out / "data" / "market_history.jsonl").read_text(encoding="utf-8").count("\n"), 2)
+            for extra in ("market_history.csv", "README.md", "schema.json",
+                          "feed.xml", "sitemap.xml", "robots.txt"):
+                self.assertIn(extra, names)
+                self.assertTrue((out / ("data/" + extra) if extra in
+                                 ("market_history.csv", "README.md", "schema.json")
+                                 else out / extra).is_file())
+            import hashlib
+            digest = hashlib.sha256((out / "data" / "market_snapshot.json").read_bytes()).hexdigest()
+            readme = (out / "data" / "README.md").read_text(encoding="utf-8")
+            self.assertIn(digest, readme)
+            self.assertIn("sha256", readme)
+            csv_text = (out / "data" / "market_history.csv").read_text(encoding="utf-8-sig")
+            self.assertIn("date,pe_median,pb_median", csv_text.splitlines()[0])
+            self.assertIn("etf_shares_json", csv_text.splitlines()[0])
+            self.assertEqual(len([ln for ln in csv_text.splitlines() if ln.strip()]), 3)
+            schema = json.loads((out / "data" / "schema.json").read_text(encoding="utf-8"))
+            self.assertIn("pe_median", schema["history_fields"])
+            feed = (out / "feed.xml").read_text(encoding="utf-8")
+            self.assertIn("<rss", feed)
+            self.assertIn("2026-12-11", feed)
+            sitemap = (out / "sitemap.xml").read_text(encoding="utf-8")
+            self.assertIn("breadth.html", sitemap)
+            self.assertIn("sitemaps.org/schemas/sitemap/0.9", sitemap)
+            self.assertIn("Sitemap:", (out / "robots.txt").read_text(encoding="utf-8"))
+            self.assertIn('href="data/market_history.csv"', index)
+            self.assertIn('href="feed.xml"', index)
+            self.assertIn("RSS 订阅", index)
+            self.assertIn('rel="alternate" type="application/rss+xml"', page)
+            self.assertIn('class="skip"', page)
+            self.assertIn("@media print", page)
 
 
 class TestHistory(unittest.TestCase):
@@ -522,6 +562,8 @@ class TestHistory(unittest.TestCase):
         self.assertEqual(block["tail"][-1]["date"], "2026-12-30")
         self.assertLessEqual(len(block["tail"]), history.TAIL_SIZE)
         self.assertNotIn("etf", block["tail"][-1])
+        self.assertIn("margin_balance_yi", block["tail"][-1])   # 面板04轨迹依赖这两个字段
+        self.assertIn("cn_10y", block["tail"][-1])
         self.assertFalse(block["percentiles"]["pe_median"]["available"])
         self.assertEqual(block["percentiles"]["pe_median"]["n"], 30)
 
@@ -578,6 +620,46 @@ class TestValuationFactor(unittest.TestCase):
         self.assertEqual(factor["score"], 72.5)
         self.assertIn("72.5 分位", factor["detail"])
         self.assertIn("300 个交易日", factor["detail"])
+
+
+class TestBackfill(unittest.TestCase):
+    def test_records_from_snapshots_preview_and_apply(self):
+        import tempfile
+        from pathlib import Path
+        from market import backfill, history
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snap = {
+                "trade_date": "2026-12-11", "regime": {"score": 46.3},
+                "market": {
+                    "valuation": {"pe_median": 31.61, "pb_median": 2.29, "below_book_ratio": 10.2},
+                    "breadth": {"adv_ratio": 52.4, "amount_yi": 17247.2},
+                    "amount_ratio": 1.12, "limit": {"up": 60, "down": 5},
+                    "erp": {"available": True, "value": 1.65},
+                    "margin": {"available": True, "balance_yi": 22000.0},
+                    "yields": {"available": True, "curve": {"cn_10y": 1.52}},
+                    "etf": {"available": True, "rows": [{"secid": "1.510300", "shares_yi": 594.5}]},
+                },
+            }
+            (root / "market_20261211.json").write_text(
+                json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+            (root / "market_bad.json").write_text("{broken", encoding="utf-8")  # 坏快照应跳过
+            rows = backfill.records_from_snapshots(root)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["pe_median"], 31.61)
+            self.assertEqual(rows[0]["etf"], {"1.510300": 594.5})
+            hist_file = root / "market_history.jsonl"
+            preview = backfill.backfill(root, hist_file, apply=False)
+            self.assertEqual((preview["snapshots"], preview["before"], preview["after"]), (1, 0, 1))
+            self.assertEqual(preview["added"], ["2026-12-11"])
+            self.assertFalse(preview["applied"])
+            self.assertFalse(hist_file.exists())                 # 预览绝不落盘
+            applied = backfill.backfill(root, hist_file, apply=True)
+            self.assertTrue(applied["applied"])
+            self.assertEqual(len(history.load_history(hist_file)), 1)
+            again = backfill.backfill(root, hist_file, apply=True)  # 同日重跑不重复
+            self.assertEqual(again["after"], 1)
+            self.assertEqual(again["added"], [])
 
 
 if __name__ == "__main__":

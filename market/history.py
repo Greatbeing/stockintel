@@ -24,6 +24,7 @@ TAIL_SIZE = 60
 _TAIL_KEYS = (
     "date", "pe_median", "pb_median", "below_book_ratio", "adv_ratio",
     "amount_yi", "amount_ratio", "erp", "regime_score", "limit_up", "limit_down",
+    "margin_balance_yi", "cn_10y",
 )
 
 

@@ -200,6 +200,13 @@ class DocsConsistencyTest(unittest.TestCase):
         self.assertIn("continue-on-error: true", workflow)
         self.assertIn("test -f _site/data/market_snapshot.json", workflow)
         self.assertIn("test -f _site/data/market_history.jsonl", workflow)
+        self.assertIn("test -f _site/data/market_history.csv", workflow)
+        self.assertIn("test -f _site/feed.xml", workflow)
+        self.assertIn('cron: "37 12 * * 1-5"', workflow)      # 第三个兜底时段(北京 20:37)
+        self.assertIn("feed.xml", market_doc)
+        self.assertIn("market_history.csv", market_doc)
+        self.assertIn("market/backfill.py", market_doc)
+        self.assertIn("market/backfill.py", (DOCS / "ARCHITECTURE.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

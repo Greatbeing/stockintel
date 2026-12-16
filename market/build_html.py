@@ -65,6 +65,14 @@ CSS = """
     --accent:#9fc4ef; --bar:#222c38;
   }
 }
+a:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+@media print{
+  body{background:#fff;color:#000;font-size:12px}
+  .topnav,.skip{display:none}
+  .card,.verdict,.trigger,.scroll,.kv .item,.hero{break-inside:avoid}
+  .scroll{overflow:visible}
+  a{color:#000;text-decoration:none}
+}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);
   font:15px/1.65 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}

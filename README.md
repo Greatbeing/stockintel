@@ -66,7 +66,7 @@ python -m market.serve --port 8791             # 本地预览 → http://127.0.0
 - 数据源：全 A 逐票快照东财优先（带行业字段）、失败回退新浪；指数/商品/汇率来自新浪；涨跌停/两融/国债收益率/ETF 份额来自东财。全部免费接口，零第三方 Python 依赖。
 - 市场实验室快照写在 `data/market_YYYYMMDD.json`；`stockintel market` 产出的市场环境事实文件写在 `data/facts/market_YYYYMMDD.json`，两者分开，互不覆盖。
 - 历史样本 `data/market_history.jsonl` 每个交易日一行（按日期去重）：线上由 GitHub Actions 持久化到独立分支 `market-history`，满 240 个交易日后启用中位 PE 历史分位与状态分里的估值因子（权重 15%）；不足时页面显示进度，不给假分位。
-- 开放数据：站点首页「开放数据」提供本次快照 JSON（`data/market_snapshot.json`）与历史样本 JSONL（`data/market_history.jsonl`）下载，可自行复算。
+- 开放数据：站点首页「开放数据」提供本次快照 JSON（`data/market_snapshot.json`）与历史样本 JSONL/CSV（`data/market_history.jsonl` / `.csv`）下载，以及带 sha256 的数据说明、字段定义与 RSS 订阅源（`feed.xml`），可自行复算。
 - 缺失就是缺失：没有历史样本不给分位，北向停止披露就留白，不用 0 或旧值顶替。
 - 回测：成本内建、样本内外分段、随机基准、参数网格全列。
 - 详见 [docs/MARKET.md](docs/MARKET.md)。
