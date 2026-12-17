@@ -81,7 +81,7 @@ python -m market.serve --port 8791             # 本地预览 → http://127.0.0
 
 ## 在线版（GitHub Pages）
 
-市场实验室站点：<https://greatbeing.github.io/stockintel/>（数据源为当日采集的公开行情快照，工作日收盘后自动刷新；历史样本持久化在 `market-history` 分支，首页可下载快照 JSON 与历史样本 JSONL）。站点「关于」页与 GitHub 仓库 About 的 Website 均指向该地址。持仓日报的合成示例见站点内 `examples/report.html`。
+市场实验室站点：<https://greatbeing.github.io/stockintel/>（数据源为当日采集的公开行情快照，工作日收盘后自动刷新；历史样本持久化在 `market-history` 分支，首页可下载快照 JSON 与历史样本 JSONL）。站点另有「历史档案」页（逐日样本轨迹与表格）与「关于」页；GitHub 仓库 About 的 Website 也指向该地址。持仓日报的合成示例见站点内 `examples/report.html`。
 
 ## 文档
 

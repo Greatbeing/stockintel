@@ -86,29 +86,37 @@ DEFAULT_DESCRIPTION = (
 
 # ------------------------------------------------------------------ 公共块
 ABOUT = {"id": "about", "no": "09", "title": "关于"}
-NAV_EXTRA = [("chart", "K 线"), ("about", ABOUT["title"])]
+NAV_EXTRA = [("history", "历史"), ("chart", "K 线"), ("about", ABOUT["title"])]
 
 
 def page(title: str, body: str, active: str = "", description: str = "",
-         extra_css: str = "") -> str:
-    nav = "".join(
-        f'<a class="nav{" on" if p["id"] == active else ""}" href="{p["id"]}.html">'
-        f'<b>{p["no"]}</b>{esc(p["title"])}</a>'
-        for p in PANELS)
-    nav += "".join(
-        f'<a class="nav extra{" on" if pid == active else ""}" href="{pid}.html">{esc(label)}</a>'
-        for pid, label in NAV_EXTRA)
+         extra_css: str = "", slug: str = "") -> str:
+    def nav_link(pid: str, label: str, no: str = "", extra: bool = False) -> str:
+        cls = "nav" + (" extra" if extra else "") + (" on" if pid == active else "")
+        aria = ' aria-current="page"' if pid == active else ""
+        badge = f"<b>{no}</b>" if no else ""
+        return f'<a class="{cls}"{aria} href="{pid}.html">{badge}{esc(label)}</a>'
+
+    nav = "".join(nav_link(p["id"], p["title"], p["no"]) for p in PANELS)
+    nav += "".join(nav_link(pid, label, extra=True) for pid, label in NAV_EXTRA)
     desc = description or DEFAULT_DESCRIPTION
     trade_date = esc(CURRENT.get("trade_date") or "—")
     generated = esc(CURRENT.get("generated_at") or "—")
+    canonical = f"{SITE_BASE}/{slug}" if slug else f"{SITE_BASE}/"
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <meta name="description" content="{esc(desc)}">
+<link rel="canonical" href="{canonical}">
 <meta property="og:title" content="{esc(title)}">
 <meta property="og:description" content="{esc(desc)}">
 <meta property="og:type" content="website">
-<meta name="theme-color" content="#1c3b57">
+<meta property="og:url" content="{canonical}">
+<meta property="og:site_name" content="stockintel 市场实验室">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#0d1015" media="(prefers-color-scheme:dark)">
 <link rel="alternate" type="application/rss+xml" title="stockintel 市场实验室订阅源" href="feed.xml">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%231c3b57'/%3E%3Cpath d='M6 22l6-8 5 4 7-11' stroke='%23e0c18c' fill='none' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <title>{esc(title)}</title><style>{CSS}{EXTRA_CSS}{extra_css}</style></head>
@@ -133,6 +141,7 @@ def page(title: str, body: str, active: str = "", description: str = "",
     </div>
     <div class="foot-col">
       <div class="fh">站点</div>
+      <a href="history.html">历史档案</a>
       <a href="about.html">关于这个实验室</a>
       <a href="https://github.com/Greatbeing/stockintel">GitHub 仓库</a>
       <a href="chart.html">交互 K 线</a>
@@ -149,7 +158,7 @@ EXTRA_CSS = """
 .topnav{position:sticky;top:0;z-index:30;display:flex;align-items:center;flex-wrap:wrap;
   gap:0 1px;padding:7px 0;background:var(--nav-bg);backdrop-filter:saturate(1.4) blur(12px);
   border-bottom:1px solid var(--line)}
-@media(max-width:960px){.topnav{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+@media(max-width:1180px){.topnav{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
   .topnav::-webkit-scrollbar{display:none}}
 .topnav .home{display:flex;align-items:baseline;gap:7px;margin-right:10px;white-space:nowrap;
   color:var(--ink);background:none;padding-right:10px;border-right:1px solid var(--line)}
@@ -166,6 +175,8 @@ EXTRA_CSS = """
 .panel-head{position:relative;padding:44px 0 20px;border-bottom:1px solid var(--line)}
 .panel-head .no{color:var(--brass);font-size:10.5px;letter-spacing:.24em;font-weight:700;
   text-transform:uppercase}
+.panel-head .no a{color:var(--brass);background:none;font-weight:700;letter-spacing:.24em}
+.panel-head .no a:hover{color:var(--ink)}
 .panel-head h1{font-size:clamp(32px,4.4vw,46px);line-height:1.12;margin:10px 0 10px;
   font-weight:750;letter-spacing:-.015em;text-wrap:balance}
 .panel-head .sub{color:var(--ink-2);font-size:15.5px;max-width:72ch;line-height:1.7}
@@ -243,7 +254,8 @@ EXTRA_CSS = """
 /* ---------------- 指标与轨迹 ---------------- */
 .kv{display:grid;grid-template-columns:repeat(4,1fr);gap:18px 22px}
 @media(max-width:900px){.kv{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:560px){.kv{grid-template-columns:1fr}}
+@media(max-width:560px){.kv{grid-template-columns:1fr}
+  .kv.compact{grid-template-columns:1fr 1fr;gap:16px 18px}}
 .kv .item{border-top:1px solid var(--ink);padding:12px 2px 0;background:transparent}
 .kv .item .k{font-size:10.5px;color:var(--sub);letter-spacing:.14em;text-transform:uppercase}
 .kv .item .v{font-family:var(--serif);font-size:27px;font-weight:600;margin-top:6px;
@@ -301,7 +313,7 @@ footer .colophon b{color:var(--ink);font-weight:600}
 .about-site .url{display:block;margin-top:6px;font-family:var(--serif);font-size:20px;
   color:var(--ink);letter-spacing:-.01em;word-break:break-all}
 .about-site .url:hover{color:var(--accent)}
-.about-card .linklist a::after{content:"↗";color:var(--brass);font-size:12px;margin-left:8px}
+.about-card .linklist a.ext::after{content:"↗";color:var(--brass);font-size:12px;margin-left:8px}
 .about-card .linklist a span{margin-left:auto;padding-left:10px}
 
 /* ---------------- 读法 ---------------- */
@@ -326,13 +338,69 @@ footer .colophon b{color:var(--ink);font-weight:600}
 .index-list .no{padding-top:3px}
 .files .name{color:var(--accent);font-weight:600}
 .files .name:hover{color:var(--ink)}
+
+/* ---------------- 首页宽度条与轨迹 ---------------- */
+.breadth-strip{margin:22px 0 4px}
+.bs-bar{display:flex;height:9px;border-radius:99px;overflow:hidden;background:var(--bar)}
+.bs-bar i{display:block;height:100%;min-width:0}
+.bs-bar .a,.bs-legend .a{background:var(--up)}
+.bs-bar .f,.bs-legend .f{background:var(--flat);opacity:.5}
+.bs-bar .d,.bs-legend .d{background:var(--down)}
+.bs-legend{display:flex;align-items:center;gap:6px 20px;flex-wrap:wrap;margin-top:9px;
+  font-size:11.5px;color:var(--sub)}
+.bs-legend span{display:inline-flex;align-items:center;gap:6px}
+.bs-legend i{display:inline-block;width:8px;height:8px;border-radius:50%}
+.bs-legend b{color:var(--ink);font-weight:650;font-variant-numeric:tabular-nums}
+.bs-legend .bs-note{margin-left:auto;color:var(--sub);font-size:11px;letter-spacing:.03em}
+@media(max-width:560px){.bs-legend .bs-note{margin-left:0;width:100%}}
+.ledger .spark{margin:9px 0 2px;max-width:100%;height:auto}
+
+/* ---------------- 翻页 ---------------- */
+.pager{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:58px;
+  padding-top:22px;border-top:1px solid var(--line)}
+.pager .pg{display:block;padding:14px 18px;background:var(--card);border:1px solid var(--line);
+  border-radius:var(--radius);background-image:none;transition:border-color .2s ease,
+  transform .2s ease}
+.pager .pg:hover{border-color:var(--brass)}
+.pager .pg.next{text-align:right}
+.pager .pg span{display:block;font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;
+  color:var(--sub)}
+.pager .pg b{display:block;margin-top:4px;font-size:16px;font-weight:650;color:var(--ink)}
+@media(max-width:620px){.pager{grid-template-columns:1fr}}
+
+/* ---------------- 历史档案 ---------------- */
+.charts2{display:grid;grid-template-columns:1fr 1fr;gap:22px 26px}
+@media(max-width:820px){.charts2{grid-template-columns:1fr}}
+.chart{margin:0;border-top:1px solid var(--ink);padding-top:12px}
+.chart figcaption{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.chart .ct{font-size:12px;font-weight:650;letter-spacing:.04em}
+.chart .cr{font-family:var(--mono);font-size:10.5px;color:var(--sub);white-space:nowrap}
+.chart svg{display:block;width:100%;height:auto;margin-top:8px;overflow:visible}
+.chart-foot{margin-top:6px;font-size:11.5px;color:var(--sub);line-height:1.65}
+.chart-foot b{color:var(--ink);font-weight:650}
+.chart.empty p{margin:10px 0 0;color:var(--sub);font-size:12.5px}
+
+/* ---------------- 宽表可读性 ---------------- */
+.scroll table th:first-child,.scroll table td:first-child{position:sticky;left:0;
+  background:var(--card);z-index:1;box-shadow:1px 0 0 var(--line-2)}
+.scroll table thead th:first-child{background:var(--paper-2);z-index:2}
+.scroll table tbody tr:hover td:first-child{background:var(--card)}
+.scroll.tall{max-height:620px;overflow:auto}
+.scroll.tall thead th{position:sticky;top:0;z-index:2}
+.scroll.tall thead th:first-child{z-index:3}
+@media print{
+  .pager,.breadth-strip,.chart{break-inside:avoid}
+  .scroll table th:first-child,.scroll table td:first-child{position:static;box-shadow:none}
+  .scroll.tall{max-height:none;overflow:visible}
+}
 """
 
 CURRENT: dict = {}
 
 
-def kv(items) -> str:
-    return '<div class="kv">' + "".join(
+def kv(items, cls: str = "") -> str:
+    extra = f" {cls}" if cls else ""
+    return f'<div class="kv{extra}">' + "".join(
         f'<div class="item"><div class="k">{esc(k)}</div><div class="v">{v}</div>'
         f'<div class="s">{s}</div></div>' for k, v, s in items) + "</div>"
 
@@ -341,7 +409,7 @@ def head(panel: dict) -> str:
     return f"""
 <div class="panel-head">
   <div class="ghost" aria-hidden="true">{panel['no']}</div>
-  <div class="no">PANEL {panel['no']}</div>
+  <div class="no"><a href="index.html">目录</a> · PANEL {panel['no']}</div>
   <h1>{esc(panel['title'])}</h1>
   <div class="sub">{esc(panel['sub'])}</div>
   <div class="qt">框架：{esc(panel['framework'])}</div>
@@ -386,6 +454,96 @@ def data_health(snap: dict) -> str:
     if labels:
         text += " · " + "；".join(esc(x) for x in labels)
     return f'<div class="banner {level}">{text}</div>'
+
+
+def _numeric(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _spark_svg(values: list[float], width: int = 160, height: int = 34,
+               label: str = "", stroke: str = "var(--accent)") -> str:
+    """轻量内联轨迹：面积 + 折线 + 末点；样本不足 2 个时返回空串。"""
+    if len(values) < 2:
+        return ""
+    pad = 4
+    lo, hi = min(values), max(values)
+    span = (hi - lo) or 1.0
+    xs = [pad + i * (width - 2 * pad) / (len(values) - 1) for i in range(len(values))]
+    ys = ([height / 2] * len(values) if hi == lo else
+          [height - pad - (v - lo) / span * (height - 2 * pad) for v in values])
+    points = " ".join(f"{x:.1f},{y:.1f}" for x, y in zip(xs, ys))
+    area = (f"M{xs[0]:.1f},{height - 1} L"
+            + " L".join(f"{x:.1f},{y:.1f}" for x, y in zip(xs, ys))
+            + f" L{xs[-1]:.1f},{height - 1} Z")
+    return (
+        f'<svg class="spark mini" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{esc(label)}">'
+        f'<path d="{area}" fill="{stroke}" opacity=".07"/>'
+        f'<polyline points="{points}" fill="none" stroke="{stroke}" stroke-width="1.5" '
+        f'vector-effect="non-scaling-stroke"/>'
+        f'<circle cx="{xs[-1]:.1f}" cy="{ys[-1]:.1f}" r="2.4" fill="var(--brass)"/>'
+        f'</svg>')
+
+
+def _mini_spark(rows: list[dict], key: str, width: int = 160, height: int = 34,
+                label: str = "") -> str:
+    values = [float(r[key]) for r in rows if _numeric(r.get(key))]
+    return _spark_svg(values, width=width, height=height, label=label or key)
+
+
+def _breadth_strip(snap: dict) -> str:
+    """首页宽度条：上涨/平盘/下跌的 100% 堆叠，替代纯数字摘要。"""
+    b = (snap.get("market") or {}).get("breadth") or {}
+    total = b.get("total") or 0
+    adv, flat, dec = b.get("adv") or 0, b.get("flat") or 0, b.get("dec") or 0
+    if not total:
+        return ""
+    def share(n):
+        return n / total * 100
+    return f"""<div class="breadth-strip">
+  <div class="bs-bar" role="img" aria-label="上涨 {adv:,} 家，平盘 {flat:,} 家，下跌 {dec:,} 家">
+    <i class="a" style="width:{share(adv):.2f}%"></i>
+    <i class="f" style="width:{share(flat):.2f}%"></i>
+    <i class="d" style="width:{share(dec):.2f}%"></i>
+  </div>
+  <div class="bs-legend">
+    <span><i class="a"></i>上涨 <b>{adv:,}</b>（{share(adv):.1f}%）</span>
+    <span><i class="f"></i>平盘 <b>{flat:,}</b>（{share(flat):.1f}%）</span>
+    <span><i class="d"></i>下跌 <b>{dec:,}</b>（{share(dec):.1f}%）</span>
+    <span class="bs-note">样本 {total:,} 只 · 逐票快照计数</span>
+  </div>
+</div>"""
+
+
+READING_PATH = ([("index", "目录", "")] +
+                [(p["id"], p["title"], p["no"]) for p in PANELS] +
+                [("history", "历史档案", ""), ("about", "关于这个实验室", "")])
+
+
+def pager(current: str) -> str:
+    """页尾翻页：面板 01→08→历史档案，首尾接到目录。"""
+    ids = [item[0] for item in READING_PATH]
+    if current not in ids:
+        return ""
+    i = ids.index(current)
+
+    def link(target: tuple, direction: str) -> str:
+        pid, title, no = target
+        arrow = "← 上一页" if direction == "prev" else "下一页 →"
+        label = (f"{no} · {title}" if no else title)
+        return (f'<a class="pg {direction}" href="{pid}.html"><span>{arrow}</span>'
+                f'<b>{esc(label)}</b></a>')
+
+    parts = []
+    if i > 0:
+        parts.append(link(READING_PATH[i - 1], "prev"))
+    if i + 1 < len(READING_PATH):
+        parts.append(link(READING_PATH[i + 1], "next"))
+    if current == "about":
+        parts.append(link(("index", "回到目录", ""), "next"))
+    if not parts:
+        return ""
+    return '<nav class="pager" aria-label="翻页">' + "".join(parts) + "</nav>"
 
 
 def regime_validation(regime: dict) -> str:
@@ -579,15 +737,21 @@ def _trend_block(title: str, tail: list[dict], key: str, unit: str = "", digits:
     lo, hi = min(values), max(values)
     span = (hi - lo) or 1.0
     width, height = 260, 56
-    coords = " ".join(
-        f"{4 + i * (width - 8) / (len(values) - 1):.1f},"
-        f"{height - 4 - (v - lo) / span * (height - 8):.1f}"
-        for i, v in enumerate(values))
+    xs = [4 + i * (width - 8) / (len(values) - 1) for i in range(len(values))]
+    ys = ([height / 2] * len(values) if hi == lo else
+          [height - 4 - (v - lo) / span * (height - 8) for v in values])
+    coords = " ".join(f"{x:.1f},{y:.1f}" for x, y in zip(xs, ys))
+    area = (f"M{xs[0]:.1f},{height - 1} L"
+            + " L".join(f"{x:.1f},{y:.1f}" for x, y in zip(xs, ys))
+            + f" L{xs[-1]:.1f},{height - 1} Z")
     return (
         f'<div class="item"><div class="k">{esc(title)}</div>'
         f'<svg class="spark" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
         f'role="img" aria-label="近 {len(values)} 个样本 {esc(title)} 轨迹">'
-        f'<polyline points="{coords}" fill="none" stroke="var(--accent)" stroke-width="1.8"/></svg>'
+        f'<path d="{area}" fill="var(--accent)" opacity=".07"/>'
+        f'<polyline points="{coords}" fill="none" stroke="var(--accent)" stroke-width="1.8" '
+        f'vector-effect="non-scaling-stroke"/>'
+        f'<circle cx="{xs[-1]:.1f}" cy="{ys[-1]:.1f}" r="2.4" fill="var(--brass)"/></svg>'
         f'<div class="s">{esc(pts[0][0])} → {esc(pts[-1][0])} · 最低 {lo:,.{digits}f}{unit} · '
         f'最高 {hi:,.{digits}f}{unit} · 最新 {values[-1]:,.{digits}f}{unit}</div></div>')
 
@@ -1324,6 +1488,8 @@ def _write_feed(out: Path, snap: dict) -> Path:
 
 def _write_sitemap(out: Path, snap: dict) -> Path:
     pages = ["index.html"] + [f"{p['id']}.html" for p in PANELS]
+    if (out / "history.html").is_file():
+        pages.append("history.html")
     if (out / "chart.html").is_file():
         pages.append("chart.html")
     if (out / "about.html").is_file():
@@ -1394,6 +1560,10 @@ def render_index(snap: dict, downloads: dict | None = None) -> str:
     need = mh.get("need", config.MIN_PERCENTILE_SAMPLES)
     pe_pct = (mh.get("percentiles") or {}).get("pe_median") or {}
     ready = bool(pe_pct.get("available")) if mh else False
+    tail = mh.get("tail") or []
+    score_spark = (_mini_spark(tail, "regime_score", width=168, height=34,
+                               label="状态分近 %d 个样本轨迹" % len(tail))
+                   if len(tail) >= 3 else "")
     score = regime.get("score")
     score_text = _fmt_optional(score, ".1f")
     label = (regime.get("label") or {}).get("name") or "—"
@@ -1424,6 +1594,7 @@ def render_index(snap: dict, downloads: dict | None = None) -> str:
 </div>
 <div class="ledger">
   <div class="cell"><div class="k">状态分</div><div class="v">{score_text}</div>
+    {score_spark}
     <div class="s">{esc(label)} · 只作状态描述</div></div>
   <div class="cell"><div class="k">上涨占比</div><div class="v">{adv_text}</div>
     <div class="s">涨停 {lim.get('up', '—')} / 跌停 {lim.get('down', '—')}</div></div>
@@ -1432,6 +1603,7 @@ def render_index(snap: dict, downloads: dict | None = None) -> str:
   <div class="cell"><div class="k">历史样本</div><div class="v">{hist_samples} / {need}</div>
     <div class="s">{'估值分位与估值因子已启用' if ready else '估值分位需 ≥%d 个交易日' % need}</div></div>
 </div>
+{_breadth_strip(snap)}
 {data_health(snap)}
 <h2><em>目录</em>八个面板：按研究框架组织</h2>
 <ol class="index-list">{rows}</ol>
@@ -1462,6 +1634,7 @@ def render_about(snap: dict, downloads: dict | None = None) -> str:
     trade_date = esc(str(snap.get("trade_date") or "—"))
     links = [
         ("https://github.com/Greatbeing/stockintel", "GitHub 仓库", "Greatbeing/stockintel", True),
+        ("history.html", "历史档案", "逐日样本与轨迹", False),
         ("data/README.md", "开放数据说明", "data/README.md", False),
         ("data/schema.json", "字段定义", "data/schema.json", False),
         ("feed.xml", "RSS 订阅", "feed.xml", False),
@@ -1470,8 +1643,9 @@ def render_about(snap: dict, downloads: dict | None = None) -> str:
     link_parts = []
     for href, title, meta, external in links:
         ext_attr = ' target="_blank" rel="noopener"' if external else ""
+        ext_cls = ' class="ext"' if external else ""
         link_parts.append(
-            f'<a href="{esc(href)}"{ext_attr}>{esc(title)}<span>{esc(meta)}</span></a>')
+            f'<a href="{esc(href)}"{ext_cls}{ext_attr}>{esc(title)}<span>{esc(meta)}</span></a>')
     link_rows = "".join(link_parts)
     body = f"""
 <div class="panel-head">
@@ -1502,9 +1676,162 @@ def render_about(snap: dict, downloads: dict | None = None) -> str:
     <div class="note">{esc(config.DISCLAIMER)}</div>
   </aside>
 </div>
+{pager("about")}
 """
     return page("关于 · stockintel 市场实验室", body, active="about",
-                description=ABOUT_DESCRIPTION)
+                description=ABOUT_DESCRIPTION, slug="about.html")
+
+
+ARCHIVE_DESCRIPTION = (
+    "stockintel 市场实验室历史档案：逐日自建历史样本（状态分、上涨占比、中位 PE/PB、ERP、"
+    "成交额、两融、10Y 国债），提供 CSV/JSONL 下载与轨迹，缺失不补 0。"
+)
+
+
+def _page_head(kicker: str, title: str, sub: str, note: str = "",
+               ghost: str = "") -> str:
+    ghost_html = (f'<div class="ghost" aria-hidden="true">{esc(ghost)}</div>'
+                  if ghost else "")
+    note_html = f'<div class="qt">{note}</div>' if note else ""
+    return f"""
+<div class="panel-head">
+  {ghost_html}
+  <div class="no">{kicker}</div>
+  <h1>{esc(title)}</h1>
+  <div class="sub">{esc(sub)}</div>
+  {note_html}
+</div>"""
+
+
+def _series_chart(rows: list[dict], key: str, title: str, unit: str = "",
+                  digits: int = 1) -> str:
+    """历史档案里的全量轨迹：网格 + 面积 + 折线 + 末点，纯内联 SVG。"""
+    pts = [(str(r.get("date") or ""), float(r[key])) for r in rows if _numeric(r.get(key))]
+    if len(pts) < 2:
+        return (f'<figure class="chart empty"><figcaption><span class="ct">{esc(title)}</span>'
+                f'<span class="cr">样本不足</span></figcaption>'
+                f'<p>只有 {len(pts)} 个样本，至少 2 个样本才绘制轨迹。</p></figure>')
+    values = [v for _, v in pts]
+    lo, hi = min(values), max(values)
+    span = (hi - lo) or 1.0
+    width, height, pad = 520, 120, 12
+    xs = [pad + i * (width - 2 * pad) / (len(values) - 1) for i in range(len(values))]
+    ys = ([height / 2] * len(values) if hi == lo else
+          [height - pad - (v - lo) / span * (height - 2 * pad) for v in values])
+    line = " ".join(f"{x:.1f},{y:.1f}" for x, y in zip(xs, ys))
+    area = (f"M{xs[0]:.1f},{height - pad} L"
+            + " L".join(f"{x:.1f},{y:.1f}" for x, y in zip(xs, ys))
+            + f" L{xs[-1]:.1f},{height - pad} Z")
+    grid = "".join(
+        f'<line x1="{pad}" x2="{width - pad}" y1="{height * f:.1f}" y2="{height * f:.1f}" '
+        f'stroke="var(--line-2)" stroke-dasharray="2 5"/>'
+        for f in (0.25, 0.5, 0.75))
+    def fmt(v):
+        return f"{v:,.{digits}f}{unit}"
+
+    return f"""<figure class="chart">
+  <figcaption><span class="ct">{esc(title)}</span>
+    <span class="cr">{fmt(lo)} – {fmt(hi)}</span></figcaption>
+  <svg viewBox="0 0 {width} {height}" role="img"
+       aria-label="{esc(title)}：{esc(pts[0][0])} 至 {esc(pts[-1][0])} 共 {len(values)} 个样本">
+    {grid}
+    <path d="{area}" fill="var(--accent)" opacity=".06"/>
+    <polyline points="{line}" fill="none" stroke="var(--accent)" stroke-width="1.7"
+      vector-effect="non-scaling-stroke"/>
+    <circle cx="{xs[-1]:.1f}" cy="{ys[-1]:.1f}" r="2.6" fill="var(--brass)"/>
+  </svg>
+  <div class="chart-foot">{esc(pts[0][0])} → {esc(pts[-1][0])} ·
+    最新 <b>{fmt(values[-1])}</b> · 最低 {fmt(lo)} · 最高 {fmt(hi)}</div>
+</figure>"""
+
+
+def render_history(snap: dict, rows: list[dict],
+                   downloads: dict | None = None) -> str:
+    rows = list(rows or [])
+    samples = len(rows)
+    need = config.MIN_PERCENTILE_SAMPLES
+    downloads = downloads or {}
+    head_html = _page_head(
+        '<a href="index.html">目录</a> · ARCHIVE',
+        "历史档案",
+        "逐日自建的历史样本：每天收盘后一行，保留可复核的原始读数，不存衍生判断。",
+        "样本 %d 天 · 估值分位需 ≥%d 天 · 缺失写 null，不补 0" % (samples, need),
+    )
+    if not rows:
+        body = (head_html +
+                '<div class="banner warn">本次构建没有历史样本：<code>market_history.jsonl</code> '
+                '不存在或为空。站点其余面板仍按当日快照生成，不使用估算值填充历史。</div>'
+                + '<h2><em>下载</em>数据文件</h2><div class="trigger">'
+                + _download_list(downloads) + '</div>' + pager("history"))
+        return page("历史档案 · stockintel 市场实验室", body, active="history",
+                    description=ARCHIVE_DESCRIPTION, slug="history.html")
+
+    first, last = rows[0], rows[-1]
+    latest_score = last.get("regime_score")
+    latest_adv = last.get("adv_ratio")
+    pe_pct = ((snap.get("market_history") or {}).get("percentiles") or {}).get("pe_median") or {}
+    ready = bool(pe_pct.get("available"))
+    if ready:
+        pct_text, pct_sub = "已启用", "分位按全部样本计算"
+    elif samples >= need:
+        pct_text, pct_sub = "待有效 PE", "样本天数已满，等待有效读数"
+    else:
+        pct_text, pct_sub = f"{samples} / {need}", "样本不足不给分位"
+    kpis = kv([
+        ("样本天数", f"{samples} 天", f"{esc(first.get('date'))} → {esc(last.get('date'))}"),
+        ("最新状态分", _fmt_optional(latest_score, ".1f"),
+         f"{esc(last.get('date'))} · 只作状态描述"),
+        ("最新上涨占比", (_fmt_optional(latest_adv, ".1f") + "%") if _numeric(latest_adv) else "—",
+         "逐票快照计数"),
+        ("估值分位", pct_text, pct_sub),
+    ], cls="compact")
+    charts = "".join([
+        _series_chart(rows, "regime_score", "状态分", digits=1),
+        _series_chart(rows, "adv_ratio", "上涨占比", unit="%", digits=1),
+        _series_chart(rows, "pe_median", "全 A 中位 PE", digits=2),
+        _series_chart(rows, "erp", "ERP", unit="%", digits=2),
+    ])
+
+    def cell(value, digits: int = 2, suffix: str = "") -> str:
+        return f"{value:,.{digits}f}{suffix}" if _numeric(value) else "—"
+
+    table_rows = []
+    for row in reversed(rows[-60:]):
+        etf = row.get("etf")
+        etf_count = len(etf) if isinstance(etf, dict) else None
+        table_rows.append(
+            f"<tr><td>{esc(row.get('date'))}</td>"
+            f"<td><b>{cell(row.get('regime_score'), 1)}</b></td>"
+            f"<td>{cell(row.get('adv_ratio'), 1, '%')}</td>"
+            f"<td>{cell(row.get('pe_median'))}</td>"
+            f"<td>{cell(row.get('pb_median'))}</td>"
+            f"<td>{cell(row.get('erp'), 2, '%')}</td>"
+            f"<td>{cell(row.get('amount_yi'), 0)}</td>"
+            f"<td>{cell(row.get('margin_balance_yi'), 1)}</td>"
+            f"<td>{cell(row.get('cn_10y'))}</td>"
+            f"<td>{etf_count if etf_count is not None else '—'}</td></tr>")
+    body = f"""
+{head_html}
+{kpis}
+<h2><em>轨迹</em>全部样本的趋势</h2>
+<div class="charts2">{charts}</div>
+<div class="note">轨迹按全部已积累样本绘制，缺失值不补点；样本区间较短时，任何"分位"的统计含义都有限。
+历史样本由本项目每个交易日收盘后自建，不是指数公司或交易所发布的历史序列。</div>
+<h2><em>样本</em>最近 60 个交易日（按日期倒序）</h2>
+<div class="scroll tall"><table>
+<thead><tr><th>日期</th><th>状态分</th><th>上涨占比</th><th>中位 PE</th><th>中位 PB</th>
+<th>ERP</th><th>成交额(亿)</th><th>两融(亿)</th><th>10Y(%)</th><th>ETF</th></tr></thead>
+<tbody>{''.join(table_rows)}</tbody></table></div>
+<div class="note">完整样本共 {samples} 条；此表只列最近 {min(samples, 60)} 条，表内可滚动，表头与日期列固定。
+ETF 列为当日取得份额的 ETF 只数，不是资金流；缺失显示为 —，不补 0。</div>
+<h2><em>下载</em>数据文件</h2>
+<div class="trigger">{_download_list(downloads)}
+<div class="note">CSV 为 utf-8-sig，Excel 可直接打开；空单元格表示当日缺失。
+所有文件与站点使用同一份历史样本，sha256 见 <code>data/README.md</code>。</div></div>
+{pager("history")}
+"""
+    return page("历史档案 · stockintel 市场实验室", body, active="history",
+                description=ARCHIVE_DESCRIPTION, slug="history.html")
 
 
 # ------------------------------------------------------------------ 构建
@@ -1524,9 +1851,10 @@ def build(snapshot_path: str | Path, out_dir: str | Path | None = None) -> list[
     }
     written = []
     for p in PANELS:
-        body = renderers[p["id"]](snap)
+        body = renderers[p["id"]](snap) + pager(p["id"])
         html_text = page("%s · stockintel 市场实验室" % p["title"], body, active=p["id"],
-                         description="%s：%s" % (p["title"], p["sub"]))
+                         description="%s：%s" % (p["title"], p["sub"]),
+                         slug=f"{p['id']}.html")
         path = out / f"{p['id']}.html"
         path.write_text(html_text, encoding="utf-8")
         written.append(path)
@@ -1536,6 +1864,10 @@ def build(snapshot_path: str | Path, out_dir: str | Path | None = None) -> list[
     about_path = out / "about.html"
     about_path.write_text(render_about(snap, downloads), encoding="utf-8")
     written.append(about_path)
+    history_rows = hist.load_history(out / "data" / hist.FILENAME)
+    history_path = out / "history.html"
+    history_path.write_text(render_history(snap, history_rows, downloads), encoding="utf-8")
+    written.append(history_path)
     for key in ("snapshot", "history", "csv", "schema", "readme"):
         item = downloads.get(key)
         if item:

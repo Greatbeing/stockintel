@@ -521,6 +521,46 @@ class TestRender(unittest.TestCase):
             self.assertIn('class="masthead"', index)
             self.assertIn('class="index-list"', index)
             self.assertIn('class="files"', index)
+            self.assertIn('class="breadth-strip"', index)
+
+    def test_site_build_publishes_history_archive(self):
+        import tempfile
+        from pathlib import Path
+        from market import build_site
+        snap = self._snapshot()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "market_20261211.json"
+            src.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+            (Path(tmp) / "market_history.jsonl").write_text(
+                '{"date":"2026-12-11","regime_score":42,"adv_ratio":51.2,'
+                '"pe_median":31.5,"pb_median":2.2,"erp":1.6,"amount_yi":17000,'
+                '"margin_balance_yi":22000,"cn_10y":1.5,"etf":{"1.510300":594.5}}\n'
+                '{"date":"2026-12-12","regime_score":46,"adv_ratio":55.0,'
+                '"pe_median":31.6,"pb_median":2.2,"erp":1.5,"amount_yi":16800,'
+                '"margin_balance_yi":22010,"cn_10y":1.5,"etf":{}}\n',
+                encoding="utf-8")
+            out = Path(tmp) / "site"
+            names = {f.name for f in build_site.build(src, out)}
+            self.assertIn("history.html", names)
+            index = (out / "index.html").read_text(encoding="utf-8")
+            self.assertIn('href="history.html"', index)
+            history = (out / "history.html").read_text(encoding="utf-8")
+            self.assertIn("历史档案", history)
+            self.assertIn("全部样本的趋势", history)
+            self.assertIn("2026-12-11", history)
+            self.assertIn("2026-12-12", history)
+            self.assertIn('class="pager"', history)
+            self.assertIn('href="about.html"', history)          # 下一页接到关于
+            self.assertIn('href="data/market_history.csv"', history)
+            self.assertIn('href="https://greatbeing.github.io/stockintel/history.html"', history)
+            self.assertIn('aria-current="page"', history)
+            self.assertIn('href="rotation.html"',
+                          (out / "breadth.html").read_text(encoding="utf-8"))  # 面板翻页
+            self.assertIn('href="history.html"',
+                          (out / "watch.html").read_text(encoding="utf-8"))    # 最后一页接历史
+            sitemap = (out / "sitemap.xml").read_text(encoding="utf-8")
+            self.assertIn("history.html", sitemap)
+            self.assertIn('rel="canonical"', (out / "index.html").read_text(encoding="utf-8"))
 
 
 class TestHistory(unittest.TestCase):

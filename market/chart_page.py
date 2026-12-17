@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import config
 from .build_html import CSS, esc
-from .build_site import EXTRA_CSS, PANELS
+from .build_site import EXTRA_CSS, PANELS, SITE_BASE
 
 VELA_JS = (Path(__file__).resolve().parent / "web" / "node_modules"
            / "@luxalgo" / "vela" / "dist" / "vela.global.min.js")
@@ -165,14 +165,23 @@ def shell(title: str, body: str, snap: dict, active: str = "chart") -> str:
         f'<a class="nav{" on" if p["id"] == active else ""}" href="{p["id"]}.html">'
         f'<b>{p["no"]}</b>{esc(p["title"])}</a>'
         for p in PANELS)
-    nav += (f'<a class="nav extra{" on" if active == "chart" else ""}" href="chart.html">K 线</a>'
-            f'<a class="nav extra{" on" if active == "about" else ""}" href="about.html">关于</a>')
+    for pid, label in (("history", "历史"), ("chart", "K 线"), ("about", "关于")):
+        on = " on" if active == pid else ""
+        aria = ' aria-current="page"' if active == pid else ""
+        nav += f'<a class="nav extra{on}"{aria} href="{pid}.html">{label}</a>'
     trade_date = esc(snap.get("trade_date") or "—")
     generated = esc(snap.get("generated_at") or "—")
+    canonical = f"{SITE_BASE}/chart.html"
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#1c3b57">
+<meta name="color-scheme" content="light dark">
+<link rel="canonical" href="{canonical}">
+<meta property="og:url" content="{canonical}">
+<meta property="og:site_name" content="stockintel 市场实验室">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#0d1015" media="(prefers-color-scheme:dark)">
 <link rel="alternate" type="application/rss+xml" title="stockintel 市场实验室订阅源" href="feed.xml">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%231c3b57'/%3E%3Cpath d='M6 22l6-8 5 4 7-11' stroke='%23e0c18c' fill='none' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <title>{esc(title)}</title><style>{CSS}{EXTRA_CSS}{PAGE_CSS}</style></head>
@@ -197,6 +206,7 @@ def shell(title: str, body: str, snap: dict, active: str = "chart") -> str:
     </div>
     <div class="foot-col">
       <div class="fh">站点</div>
+      <a href="history.html">历史档案</a>
       <a href="about.html">关于这个实验室</a>
       <a href="https://github.com/Greatbeing/stockintel">GitHub 仓库</a>
       <a href="chart.html">交互 K 线</a>

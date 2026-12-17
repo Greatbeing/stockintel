@@ -8,7 +8,7 @@
 # 1. 采集（约 20 秒；全A快照当天会缓存到 data/raw/）
 python -m market.collect
 
-# 2. 生成站点（目录 + 8 个面板 + 关于 + K 线，纯静态）
+# 2. 生成站点（目录 + 8 个面板 + 历史档案 + 关于 + K 线，纯静态）
 python -m market.build_site data/market_YYYYMMDD.json
 
 # 3. 本地预览（gzip + ETag）
@@ -23,7 +23,7 @@ python -m market.serve --port 8791
 | `data/market_YYYYMMDD.json` | 市场实验室快照（唯一事实源），页面全部由它生成 |
 | `data/market_YYYYMMDD.html` | 单页版全景（自包含） |
 | `data/market_YYYYMMDD.md` | Markdown 版，可直接贴进日报 |
-| `data/site/*.html` | 多面板站点：目录 / 面板页 / 关于（`about.html`，含站点永久地址与仓库链接）/ K 线 |
+| `data/site/*.html` | 多面板站点：目录 / 面板页 / 历史档案（`history.html`，逐日样本轨迹与表格）/ 关于（`about.html`，含站点永久地址与仓库链接）/ K 线 |
 | `data/market_history.jsonl` | 每日一行历史样本（中位 PE/PB、破净率、上涨占比、成交额、量能比、ERP、状态分、涨跌停、两融、10Y 国债、ETF 份额）；按日期去重，用于历史分位与 ETF 环比 |
 | `data/site/data/market_snapshot.json` | 站点发布的本快照副本，供下载复核（`build_site` 自动复制） |
 | `data/site/data/market_history.jsonl` | 站点发布的历史样本副本（存在时复制），供下载复核 |
@@ -35,6 +35,7 @@ python -m market.serve --port 8791
 > 命名注意：`data/market_YYYYMMDD.json` 是市场实验室快照；`stockintel market` 产出的市场环境事实文件（供日报第零节使用）默认写入 `data/facts/market_YYYYMMDD.json`，两者不要混用。快照里的 `data_sources` 字段记录本次全 A 与行业分类的实际来源。
 > 线上（GitHub Pages）把历史样本持久化在独立分支 `market-history`：每次构建前恢复、采集后仅在文件变化时提交，推送失败只告警不阻断部署；站点首页「开放数据」提供快照 JSON 与历史样本 JSONL 下载。
 > 站点页面采用统一的纸面编辑风格（暖白/深色自适应、衬线数字、粘性导航、页脚数据入口），保持零 JS、零外部请求；站点地址同时登记在站内「关于」页与 GitHub 仓库 About 的 Website 字段。
+> 「历史档案」页用全量历史样本绘制状态分、上涨占比、中位 PE 与 ERP 的内联 SVG 轨迹，并列出最近 60 个交易日的明细；面板 01–08 页尾按「目录 → 01…08 → 历史档案 → 关于」顺序翻页。
 
 ## 数据源与口径
 
