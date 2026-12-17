@@ -201,6 +201,8 @@ class DocsConsistencyTest(unittest.TestCase):
         self.assertIn("test -f _site/data/market_snapshot.json", workflow)
         self.assertIn("test -f _site/data/market_history.jsonl", workflow)
         self.assertIn("test -f _site/data/market_history.csv", workflow)
+        self.assertIn("test -f _site/history.html", workflow)
+        self.assertIn("test -f _site/about.html", workflow)
         self.assertIn("test -f _site/feed.xml", workflow)
         self.assertIn('cron: "37 12 * * 1-5"', workflow)      # 第三个兜底时段(北京 20:37)
         self.assertIn("feed.xml", market_doc)

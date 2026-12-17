@@ -88,6 +88,8 @@ jobs:
           test -f _site/index.html
           test -f _site/breadth.html
           test -f _site/watch.html
+          test -f _site/history.html
+          test -f _site/about.html
           test -f _site/chart.html
           test -f _site/vela.global.min.js
           test -f _site/examples/report.html
